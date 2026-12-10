@@ -1,0 +1,95 @@
+{
+  "format": 1,
+  "id": "rift-riders-ink-cel",
+  "title": "Rift Riders — Hand-Inked Moebius Cel & Comic Ink",
+  "description": "1970s European science-fiction ligne claire illustration (Moebius / Métal Hurlant): hand-painted ink linework with fine hatching over organic cel-shaded fills. Colour lives in the texture; avoid flat vector fills or photorealistic noise.",
+  "sampling": "linear",
+  "texel_density": {
+    "wall_px": 1024,
+    "figure_px": 1024,
+    "portrait_px": 512,
+    "icon_px": 128,
+    "fx_px": 256
+  },
+  "pixelation": {
+    "pixel_art": false,
+    "dither": "none",
+    "outline": "comic-ink",
+    "snap_fx_texels": false
+  },
+  "palette": {
+    "colors": {
+      "ink": "#121018",
+      "obsidian": "#1a1824",
+      "basalt": "#2d2b3a",
+      "slate": "#545264",
+      "oxblood": "#6e293e",
+      "crimson": "#782638",
+      "terracotta": "#a55042",
+      "ochre": "#c89648",
+      "rift_cyan": "#49c6d8"
+    },
+    "ramps": {
+      "stoneroad_slate": ["#1a1824", "#2d2b3a", "#474559", "#6d6a82"],
+      "stoneroad_trim": ["#421822", "#6e293e", "#a55042", "#c87b64"],
+      "lava_ember": ["#231112", "#6e2219", "#c24822", "#f09c3c"],
+      "rift_energy": ["#142438", "#23648a", "#49c6d8", "#c2f5ff"]
+    }
+  },
+  "lighting": {
+    "mood": "metal-hurlant-dramatic",
+    "temperature": "mixed-warm-torch-cool-stone",
+    "ambient_range": [0.2, 0.78],
+    "bloom": {
+      "enabled": true,
+      "threshold": 1.0,
+      "intensity": 0.4
+    }
+  },
+  "generation": {
+    "puppet_style": "rrink-moebius-cel",
+    "unet": "z_image_bf16.safetensors",
+    "clip": "qwen3_text_encoder",
+    "vae": "z_image_vae",
+    "loras": [
+      {
+        "name": "rrink_zimage_v5_seg6_3000_steps_00001_.safetensors",
+        "strength": 1.0
+      }
+    ],
+    "steps": 25,
+    "cfg": 4.0,
+    "sampler": "res_multistep",
+    "scheduler": "simple",
+    "denoise": 1.0,
+    "size": 1024,
+    "prefix": "rrink style, hand-inked in the manner of Moebius (Jean Giraud), 1970s European science-fiction illustration, clean ink linework with fine hatching and painted cel tones, flat top-down view of",
+    "suffix": "filling the whole image, even flat lighting, no shadows",
+    "negative": "text, letters, words, title, signature, watermark, border, frame, panel, margin, horizon, sky, perspective, landscape, photograph, photorealistic, 3d render"
+  },
+  "references": [
+    {
+      "path": "content/art/textures/stoneroad/stone-calm-41.png",
+      "role": "positive",
+      "rights": "Original generated house-style texture",
+      "note": "Calm megalithic wall stone surface (Direction B StoneRoad kit)."
+    },
+    {
+      "path": "content/art/textures/stoneroad/floor-slate-flagstones.png",
+      "role": "positive",
+      "rights": "Original generated house-style texture",
+      "note": "Primary StoneRoad floor flagstones in house ink-cel style."
+    },
+    {
+      "path": "content/art/textures/cave/wall-ink.png",
+      "role": "positive",
+      "rights": "Original generated house-style texture",
+      "note": "Cave hand-inked rock wall reference."
+    }
+  ],
+  "notes": [
+    "Settled house style lives on den-wiki (wiki/rift-riders/visual-direction) and authoring/tools/textures/style-and-judging.md.",
+    "Always generate organic surfaces with --seamless and verify 2x2 tiling (Studio's Tileset Tester) before promoting to content/art/textures/.",
+    "Use ControlNet at 0.35-0.5 (never combined with --seamless) followed by make_tileable.py when strict architectural grids are needed."
+  ]
+}

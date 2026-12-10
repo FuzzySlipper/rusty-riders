@@ -30,3 +30,6 @@ __pycache__/
 /authoring/assets/old-game/
 /authoring/assets/old-game-fbx2013/
 /authoring/assets/textures/lora/
+
+# Local Asset Studio SQLite, concept image blobs, and imggen examples.
+.asset-studio/

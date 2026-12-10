@@ -48,3 +48,18 @@ Three kinds of art, three homes:
   in `authoring/tools/held/`. The old game moved from `old-game/` to `authoring/assets/old-game/`, `art/arms/` to
   `authoring/assets/held/arms/`, `art/held-motion/` to `authoring/assets/held/motion/`, and `artifacts/` to
   `authoring/assets/` (`textures/lora/`, `held/lineup/`, `enemies/playtest/`).
+
+## Asset Studio
+
+`asset-studio.json` wires Rift Riders into the shared Asset Studio Hub (`http://192.168.1.10:7860/?p=rusty-riders`) and
+`studio` CLI:
+
+- **Catalog & 2×2 tiling review:** covers `content/art/` (textures paired with `-normal.png`, hero props, FP arms, arm
+  clips, enemies/collapsed models, grouped kit parts, UI art), `content/held/models/`, and `content/ui/alagard.ttf`,
+  with `enforceFullCoverage: true`.
+- **Style & Image Gen:** `authoring/style.json` captures the settled house style from `tools/textures/style-and-judging.md`;
+  `imggen` points at `authoring/imggen` and the shared ComfyUI hosts (`gpu-lab`, `den-nimo`, `den-m5`).
+- **Rift Riders plugin (`authoring/studio/`):** lazy-started stdlib sidecar providing the **Rift Riders** Playtest &
+  Gallery tab (managed via `rusty dev start|stop|status` + `rusty-live-debug`), a content overview, and an inspector
+  panel surfacing `sources.json` provenance and `content/` JSON references. Local SQLite/blob state lives in ignored
+  `.asset-studio/`.

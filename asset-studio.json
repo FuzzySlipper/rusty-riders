@@ -1,0 +1,137 @@
+{
+  "schema": "asset-studio/1",
+  "project": "rusty-riders",
+  "title": "Rusty Riders (Rift Riders)",
+  "mounts": {
+    "runtime": { "path": "content/art", "readonly": true },
+    "held": { "path": "content/held", "readonly": true },
+    "ui-fonts": { "path": "content/ui", "readonly": true },
+    "authoring": { "path": "authoring/assets" }
+  },
+  "stores": {
+    "sqlite": ".asset-studio/studio.sqlite3",
+    "conceptImages": ".asset-studio/concept-images"
+  },
+  "style": "authoring/style.json",
+  "feed": {
+    "url": "http://192.168.1.10:8960/feed"
+  },
+  "imggen": {
+    "dir": "authoring/imggen",
+    "examplesDir": ".asset-studio/imggen-examples",
+    "hosts": [
+      { "id": "gpu-lab", "url": "http://192.168.1.20:8188", "role": "inference" },
+      { "id": "den-nimo", "url": "http://192.168.1.23:8188", "role": "both" },
+      { "id": "den-m5", "url": "http://192.168.1.24:8188", "role": "both" }
+    ]
+  },
+  "catalog": {
+    "enforceFullCoverage": true,
+    "ignore": [
+      "LICENSE.md",
+      "producer-receipt.json",
+      "summary.json",
+      "unity-import.artifact-set.json",
+      "**/sources.json",
+      "placements/**",
+      "reports/**",
+      "arms/sources/**"
+    ],
+    "provenanceGlobs": [
+      "content/art/**/sources.json",
+      "authoring/assets/**/sources.json"
+    ],
+    "categories": [
+      {
+        "id": "textures",
+        "label": "Level Textures",
+        "runtime": "content/art/textures",
+        "authoring": "authoring/assets/textures",
+        "extensions": [".png", ".jpg", ".jpeg", ".webp"],
+        "groupBy": "file"
+      },
+      {
+        "id": "props",
+        "label": "Hero Props",
+        "runtime": "content/art/props",
+        "authoring": "authoring/assets/props",
+        "extensions": [".glb", ".gltf"]
+      },
+      {
+        "id": "fp-arms",
+        "label": "First-Person Arms",
+        "runtime": "content/art/fp-arms",
+        "authoring": "authoring/assets/held",
+        "extensions": [".glb", ".gltf"],
+        "groupBy": "file"
+      },
+      {
+        "id": "arm-clips",
+        "label": "Arm Animation Clips",
+        "runtime": "content/art/arms",
+        "extensions": [".glb", ".gltf"],
+        "groupBy": "file"
+      },
+      {
+        "id": "held-models",
+        "label": "Held Weapons & Rigs",
+        "runtime": "content/held/models",
+        "extensions": [".glb", ".gltf"],
+        "groupBy": "file"
+      },
+      {
+        "id": "hotel-held",
+        "label": "Hotel Held Models",
+        "runtime": "content/art/hotel",
+        "extensions": [".glb", ".gltf"],
+        "groupBy": "file"
+      },
+      {
+        "id": "models",
+        "label": "Enemies & Collapsed Models",
+        "runtime": "content/art/models/Art/Models",
+        "extensions": [".glb", ".gltf"],
+        "groupBy": "file"
+      },
+      {
+        "id": "parts",
+        "label": "Converted Kit Parts",
+        "runtime": "content/art/parts/Art/Models",
+        "extensions": [".glb", ".gltf"],
+        "groupBy": "leaf"
+      },
+      {
+        "id": "ui",
+        "label": "UI Art",
+        "runtime": "content/art/ui",
+        "extensions": [".png", ".jpg", ".jpeg", ".webp"],
+        "groupBy": "file"
+      },
+      {
+        "id": "fonts",
+        "label": "Fonts",
+        "runtime": "content/ui",
+        "extensions": [".ttf", ".otf", ".woff", ".woff2"],
+        "groupBy": "file"
+      }
+    ]
+  },
+  "pipelines": {
+    "gpuHosts": ["den-m5", "den-nimo"]
+  },
+  "plugins": [
+    {
+      "id": "rusty-riders",
+      "label": "Rift Riders Playtest & Data",
+      "tabLabel": "Rift Riders",
+      "icon": "🎮",
+      "uiModule": "plugin.mjs",
+      "slots": ["tab", "inspector"],
+      "apiProxy": {
+        "prefix": "/ext/rusty-riders",
+        "command": ["python3", "authoring/studio/server.py", "--port", "{port}"],
+        "healthPath": "/health"
+      }
+    }
+  ]
+}
