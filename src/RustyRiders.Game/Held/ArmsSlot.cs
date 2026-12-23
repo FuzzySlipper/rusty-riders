@@ -83,7 +83,7 @@ internal sealed class ArmsSlot : IDisposable
     {
         try
         {
-            return new FirstPersonArms(engine, held.Arms, held.Rigs[id], objectId);
+            return new FirstPersonArms(engine.Animation, engine.Content, held.Arms, held.Rigs[id], objectId);
         }
         catch (Exception error) when (error is EngineCallException or InvalidOperationException)
         {

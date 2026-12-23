@@ -172,10 +172,10 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     }
 
     // An edited held-presentation file under rusty dev reloads into the running game; what cannot is reported.
-    private void ReloadHeld(ReadOnlySpan<ContentReferenceInfo> changes)
+    private void ReloadHeld(ReadOnlySpan<ContentChange> changes)
     {
         HashSet<string> changed = [];
-        foreach (ContentReferenceInfo change in changes)
+        foreach (ContentChange change in changes)
             if (Held.HeldCatalog.Files.Contains(change.Path) || change.Path.StartsWith(Held.HeldCatalog.GripsDirectory, StringComparison.Ordinal)) changed.Add(change.Path);
         if (changed.Count == 0) return;
         foreach (string problem in play.Combat.ReloadHeld(changed)) Console.Error.WriteLine($"Held presentation {problem}");

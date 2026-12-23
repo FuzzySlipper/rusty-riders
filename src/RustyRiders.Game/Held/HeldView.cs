@@ -69,7 +69,7 @@ internal sealed class HeldView : IDisposable
         art = new ConvertedArt(engine, ArtRoot);
         hands = [new(engine, firstObject), new(engine, firstObject + 1)];
         arms = new ArmsSlot(engine, held, firstObject + 2);
-        grips = new GripLandmarks(engine, LandmarkSet);
+        grips = new GripLandmarks(engine.Graphics, LandmarkSet);
         sway = new HeldSway(held.Sway);
         foreach (HeldLookDefinition look in held.Looks)
             looks[look.Id] = look.Model is { } model && art.Model(model.Glb) is { } mesh ? (mesh.Appearance, mesh) : (Box(look.Box), null);
@@ -520,7 +520,7 @@ internal sealed class HeldView : IDisposable
         if (viewing is { } view && view.Hand == index && viewingKey is { } key)
             return Keys(view.Look, key.Action) is { } keys && key.Key < keys.Length ? read(keys[key.Key]) : idle;
         if (hand.ActionTime() is not { } time || hand.Action is not { } action || Keys(hand.Look, action) is not { } track) return idle;
-        return HeldTimelines.Keyed(engine, track, HeldMotionCatalog.Timing(action), time, read, idle, held.Motion.SettleEase);
+        return HeldTimelines.Keyed(engine.Tween, track, HeldMotionCatalog.Timing(action), time, read, idle, held.Motion.SettleEase);
     }
 
     // What a hand reaches for now: its look's grip and turn, the look's own hold, and its motion's closure and elbow. The

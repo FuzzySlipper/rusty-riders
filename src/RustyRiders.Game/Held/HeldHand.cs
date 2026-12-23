@@ -24,7 +24,7 @@ internal sealed class HeldHand(IEngineContext engine, ulong objectId)
     /// <summary>The last action start of this hand's user that its motion has followed.</summary>
     internal ulong StartedSeen;
     /// <summary>Feedback punches layered over the motion.</summary>
-    internal readonly HeldLayers Layers = new(engine);
+    internal readonly HeldLayers Layers = new(engine.Tween);
     /// <summary>The action's time scale and the viewer's playback speed, to read the keys at the tween's elapsed time.</summary>
     internal float Scale = 1, Speed = 1;
 

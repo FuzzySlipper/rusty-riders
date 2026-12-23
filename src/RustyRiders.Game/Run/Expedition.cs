@@ -37,7 +37,7 @@ internal sealed class Expedition : IDisposable
         text = Authored.Read(engine, RunMessages.Path, RunJson.Default.RunMessages);
         text.Validate();
         (startTileset, startLayout, startSeed) = (scenes.Settings.Tileset, scenes.Settings.Layout, scenes.Seed);
-        store = new ProductStateStore<BankState>(engine, Scope, new JsonProductStateCodec<BankState>(RunJson.Default.BankState));
+        store = new ProductStateStore<BankState>(engine.Persistence, Scope, new JsonProductStateCodec<BankState>(RunJson.Default.BankState));
         ProductStateLoad<BankState> loaded = store.Load(Key);
         Bank = loaded.Present ? loaded.State ?? throw new InvalidOperationException("The saved bank has no state.") : new BankState(0, 0);
         Run = Bank.Runs + 1;
