@@ -133,7 +133,7 @@
       "depthThreshold": 0.045,
       "colorThreshold": 0.26,
       "strength": 0.85,
-      "fadeEnd": 0.996,
+      "fadeEndMetres": 12.5,
       "inkColor": [0.015, 0.012, 0.025]
     },
     "backgroundColor": [0.03, 0.028, 0.048]

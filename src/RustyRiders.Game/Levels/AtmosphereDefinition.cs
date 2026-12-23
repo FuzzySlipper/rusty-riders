@@ -150,10 +150,10 @@ internal sealed record AmbientOcclusionDefinition(float Strength, float Radius)
 /// <summary>
 /// Full-screen product image effect (e.g. comic ink edge outlines): <see cref="Shader"/> is a content-relative
 /// <c>.wgsl</c> path, followed by silhouette depth sensitivity, structural chroma sensitivity, maximum ink strength,
-/// edge fade start/end depth, and ink colour (linear RGB).
+/// how many metres away the ink has faded out, and ink colour (linear RGB).
 /// </summary>
 internal sealed record ImageEffectDefinition(string Shader, float DepthThreshold = 0.045f, float ColorThreshold = 0.22f,
-    float Strength = 0.85f, float FadeEnd = 0.996f, float[]? InkColor = null)
+    float Strength = 0.85f, float FadeEndMetres = 12.5f, float[]? InkColor = null)
 {
     internal void Validate(string path, string field)
     {
@@ -161,11 +161,11 @@ internal sealed record ImageEffectDefinition(string Shader, float DepthThreshold
         Authored.Positive(path, $"{field}.depthThreshold", DepthThreshold);
         Authored.Positive(path, $"{field}.colorThreshold", ColorThreshold);
         Authored.Within(path, $"{field}.strength", Strength, 0, 1);
-        Authored.Within(path, $"{field}.fadeEnd", FadeEnd, 0, 1);
+        Authored.Positive(path, $"{field}.fadeEndMetres", FadeEndMetres);
         if (InkColor is not null) Authored.Colour(path, $"{field}.inkColor", InkColor);
     }
 
-    internal Vector4 Params0 => new(DepthThreshold, ColorThreshold, Strength, FadeEnd);
+    internal Vector4 Params0 => new(DepthThreshold, ColorThreshold, Strength, FadeEndMetres);
     internal Vector4 Params1 => InkColor is { } c ? new(c[0], c[1], c[2], 1) : new(0.015f, 0.012f, 0.025f, 1);
 }
 

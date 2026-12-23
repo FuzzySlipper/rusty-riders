@@ -1,13 +1,16 @@
 // Graphic French-comic ink edge outlines over the finished view (`CameraView.SetImageEffect`).
 //
-// Combines scale-invariant screen-space depth silhouette jumps (`dpdx`/`dpdy` on `pixel.depth`) with structural
+// Combines scale-invariant silhouette jumps in the view distance (`dpdx`/`dpdy` of one over `pixel.distance`) with structural
 // colour/chroma boundaries sampled from `picture_at`, fading gently into distant fog so silhouettes of piers, ribs,
 // arches, ledges and doorways get crisp ink contours without muddying internal stone textures.
 //
-// effect_parameter(0): x depth silhouette threshold, y colour/chroma boundary threshold, z ink strength (0..1), w depth fade ceiling.
+// effect_parameter(0): x depth silhouette threshold, y colour/chroma boundary threshold, z ink strength (0..1), w how far the ink reaches (metres).
 // effect_parameter(1): rgb ink colour (display/sRGB space).
 
 #import rusty::image::{ImagePixel, picture_at, effect_parameter, picture_size}
+
+// The ink begins to fade at the reach divided by this.
+const FADE_START_RATIO: f32 = 4.0;
 
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -22,19 +25,19 @@ fn image_effect(pixel: ImagePixel) -> vec4<f32> {
     let fade_end = p0.w;
 
     // Screen derivatives in uniform control flow before any branch.
-    let dd_dx = abs(dpdx(pixel.depth));
-    let dd_dy = abs(dpdy(pixel.depth));
+    let nearness = 1.0 / pixel.distance;
+    let dn_dx = abs(dpdx(nearness));
+    let dn_dy = abs(dpdy(nearness));
 
-    if strength <= 0.0 || pixel.depth >= 0.9999 {
+    if strength <= 0.0 || pixel.sky {
         return pixel.color;
     }
 
-    // Standard perspective depth (0 near .. 1 far): (1 - d) is proportional to 1 / z_view,
-    // so |dd| / (1 - d) approximates relative view-distance jump per pixel (scale-invariant).
-    let inv_z = max(1.0 - pixel.depth, 1e-4);
-    let rel_dx = dd_dx / inv_z;
+    // One over the distance changes evenly across a flat surface, and its change times the distance is the relative
+    // view-distance jump per pixel (scale-invariant).
+    let rel_dx = dn_dx * pixel.distance;
     // Slight damping on vertical gradient so flat floors viewed at grazing angles do not outline themselves.
-    let rel_dy = (dd_dy / inv_z) * 0.72;
+    let rel_dy = dn_dy * pixel.distance * 0.72;
     let depth_jump = max(rel_dx, rel_dy);
     let depth_edge = smoothstep(depth_thresh, depth_thresh * 2.4, depth_jump);
 
@@ -57,7 +60,8 @@ fn image_effect(pixel: ImagePixel) -> vec4<f32> {
     let color_edge = smoothstep(color_thresh, color_thresh * 2.1, color_jump) * 0.55;
 
     // Distance fade so distant geometry fades smoothly into fog instead of becoming noisy black lines.
-    let dist_fade = 1.0 - smoothstep(fade_end - 0.012, fade_end, pixel.depth);
+    // It starts at a quarter of the reach and goes with one over the distance, so most of it falls close by.
+    let dist_fade = smoothstep(1.0 / fade_end, FADE_START_RATIO / fade_end, nearness);
     let edge = clamp(max(depth_edge, color_edge), 0.0, 1.0) * strength * dist_fade;
 
     return vec4<f32>(mix(c, ink, edge), pixel.color.a);
