@@ -24,6 +24,7 @@ internal sealed class EnemyView : IDisposable
     private readonly Dictionary<string, (RenderResource Model, float Scale)> models = [];
     private readonly Dictionary<string, (Appearance Normal, Appearance Windup)> boxes = [];
     private readonly Dictionary<ulong, Body> bodies = [];
+    private readonly List<Body> retired = [];
     private readonly List<string> problems = [];
 
     internal EnemyView(IEngineContext engine, EnemyCatalog catalog)
@@ -54,11 +55,11 @@ internal sealed class EnemyView : IDisposable
 
     internal IReadOnlyList<string> Problems => problems;
 
-    /// <summary>The living enemies and the fallen as they stand now; bodies of enemies gone from both are released.</summary>
+    /// <summary>The living enemies and the fallen as they stand now; bodies of enemies gone from both are retired for disposal after the snapshot publishes.</summary>
     internal IEnumerable<AppearanceFact> Facts(IReadOnlyList<Enemy> living, IReadOnlyList<Enemy> fallen)
     {
         HashSet<ulong> present = [.. living.Select(e => e.Entity), .. fallen.Select(e => e.Entity)];
-        foreach (ulong gone in bodies.Keys.Where(id => !present.Contains(id)).ToArray()) Release(gone);
+        foreach (ulong gone in bodies.Keys.Where(id => !present.Contains(id)).ToArray()) Retire(gone);
         List<AppearanceFact> facts = [];
         foreach (Enemy enemy in living.Concat(fallen))
         {
@@ -78,9 +79,10 @@ internal sealed class EnemyView : IDisposable
         return facts;
     }
 
-    /// <summary>Sets each modelled enemy's clip once its body is in the published snapshot.</summary>
+    /// <summary>Sets each modelled enemy's clip once its body is in the published snapshot, and disposes any retired bodies now absent from it.</summary>
     internal void Animate(IReadOnlyList<Enemy> living, IReadOnlyList<Enemy> fallen)
     {
+        FlushRetired();
         foreach (Enemy enemy in living.Concat(fallen))
         {
             if (!bodies.TryGetValue(enemy.Entity, out Body? body)) continue;
@@ -115,10 +117,17 @@ internal sealed class EnemyView : IDisposable
         }
     }
 
-    /// <summary>Releases every body (a level ends).</summary>
+    /// <summary>Releases every body (a level ends after an empty snapshot was published).</summary>
     internal void Clear()
     {
-        foreach (ulong id in bodies.Keys.ToArray()) Release(id);
+        foreach (ulong id in bodies.Keys.ToArray()) Retire(id);
+        FlushRetired();
+    }
+
+    /// <summary>Retires every live body for safe disposal after the next snapshot drops them (mid-scene respawn).</summary>
+    internal void RetireAll()
+    {
+        foreach (ulong id in bodies.Keys.ToArray()) Retire(id);
     }
 
     public void Dispose()
@@ -148,12 +157,20 @@ internal sealed class EnemyView : IDisposable
         body.Clip = clip;
     }
 
-    private void Release(ulong id)
+    private void Retire(ulong id)
     {
-        Body body = bodies[id];
-        body.Instance?.Dispose();
-        body.Appearance.Dispose();
+        retired.Add(bodies[id]);
         bodies.Remove(id);
+    }
+
+    private void FlushRetired()
+    {
+        foreach (Body body in retired)
+        {
+            body.Instance?.Dispose();
+            body.Appearance.Dispose();
+        }
+        retired.Clear();
     }
 
     private Appearance Box(float[] rgb) =>

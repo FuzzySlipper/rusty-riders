@@ -5,6 +5,7 @@ using Rusty.Engine.Debugging;
 using RustyRiders.Game.Levels;
 using RustyRiders.Game.Levels.Kit;
 using RustyRiders.Game.Player;
+using RustyRiders.Game.Range;
 
 namespace RustyRiders.Game.Developer;
 
@@ -13,7 +14,8 @@ namespace RustyRiders.Game.Developer;
 /// points, and developer overrides that stand the walker somewhere for inspection and playtests.
 /// </summary>
 internal sealed class LevelDebugCommands(Func<IWalkScene> scene, Walker walker, Func<string, string, int, string?> buildLevel,
-    Func<string, string?> setBuild, Func<(bool Building, string Last)> background, Action<string, string, int> travel) : IDebugCommandModule
+    Func<string, string?> setBuild, Func<(bool Building, string Last)> background, Action<string, string, int> travel,
+    Func<string> enterRange, Func<string> exitRange, Func<string> respawnRange, Func<string> resetRangeProps) : IDebugCommandModule
 {
     private const float ApproachMetres = 4;
 
@@ -130,6 +132,24 @@ internal sealed class LevelDebugCommands(Func<IWalkScene> scene, Walker walker, 
         setBuild(build) is { } refusal
             ? DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, refusal)
             : Inspect();
+
+    [DebugCommand("riders.dev.range", Description = "Developer override: enter the combat test range (passive wandering targets, E console buttons, Dynamics physics clutter; K also toggles it).")]
+    public DebugCommandResult EnterCombatRange() => DebugCommandResult.Success(enterRange());
+
+    [DebugCommand("riders.dev.range.exit", Description = "Developer override: leave the combat test range and return to the current level.")]
+    public DebugCommandResult ExitCombatRange() => DebugCommandResult.Success(exitRange());
+
+    [DebugCommand("riders.dev.range.respawn", Description = "Combat test range: respawn all passive wandering targets (same as pressing E on the red console).")]
+    public DebugCommandResult RespawnRangeTargets() => DebugCommandResult.Success(respawnRange());
+
+    [DebugCommand("riders.dev.range.reset", Description = "Combat test range: reset all physics clutter props to their starting stacks (same as pressing E on the amber console).")]
+    public DebugCommandResult ResetRangeProps() => DebugCommandResult.Success(resetRangeProps());
+
+    [DebugCommand("riders.dev.range.props", Description = "Combat test range: list every physics prop's position and linear speed.")]
+    public DebugCommandResult RangeProps() =>
+        scene() is RangeScene range
+            ? DebugCommandResult.Success(string.Join("\n", range.Props.Describe()))
+            : DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, "Not in the combat range.");
 
     private static float[] Xyz(Vector3 v) => [v.X, v.Y, v.Z];
 }

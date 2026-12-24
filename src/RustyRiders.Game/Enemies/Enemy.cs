@@ -6,8 +6,8 @@ using RustyRiders.Game.Mechanics;
 
 namespace RustyRiders.Game.Enemies;
 
-/// <summary>Why an enemy is in the level: waiting in a room, or come through the entry portal after the player.</summary>
-internal enum EnemyRole { Resident, Chaser }
+/// <summary>Why an enemy is in the scene: waiting in a room, chasing through the entry portal, or wandering peacefully in a test range.</summary>
+internal enum EnemyRole { Resident, Chaser, Wanderer }
 
 /// <summary>
 /// One enemy's live state: its kind, stats and action timing, its body (a capsule stepped by the Engine character
@@ -29,6 +29,7 @@ internal sealed class Enemy(ulong entity, EnemyKind kind, MechanicsDefinition me
     internal bool Aware { get; set; } = role == EnemyRole.Chaser;
     internal Vector3? Waypoint { get; set; }
     internal float RepathIn { get; set; }
+    internal float PauseLeft { get; set; }
     /// <summary>How its last route query ended, for inspection.</summary>
     internal NavigationPathOutcome Route { get; set; }
     internal int LastHealth { get; set; } = int.MaxValue;

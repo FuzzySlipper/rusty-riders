@@ -1,0 +1,68 @@
+{
+ "argv": [
+  "--image",
+  "authoring/assets/props/portal-machine/concepts/concept-b-gothic-arch-engine.png",
+  "--model",
+  "trellis2",
+  "--weights",
+  "bf16",
+  "--faces",
+  "10000",
+  "--tex-res",
+  "2048",
+  "--seed-offset",
+  "2",
+  "--out",
+  "authoring/assets/props/portal-machine/trellis2/concept-b/seed-2"
+ ],
+ "model": "trellis2",
+ "image": "authoring/assets/props/portal-machine/concepts/concept-b-gothic-arch-engine.png",
+ "image_sha256": "80e9031774d18683b378de81dac30bb224bd337565aea403dcf3edda7b88d1ef",
+ "prompt_id": "6e772078-cf3d-4cb3-811e-355242d8d866",
+ "wall_seconds": 55.2,
+ "status": "success",
+ "faces_target": 10000,
+ "seed_offset": 2,
+ "tex_res": 2048,
+ "upsample_res": 1536,
+ "weights": "bf16",
+ "decimate": "midpoint",
+ "remesh_res": 256,
+ "min_vram_free_gib": 14.16,
+ "texture_image": null,
+ "views": {},
+ "fov": null,
+ "mask_source": "birefnet",
+ "comfy": "http://192.168.1.20:8188",
+ "dropped_inputs": [],
+ "files": [
+  {
+   "node": "404",
+   "file": "cutout_00002_.png",
+   "bytes": 546199,
+   "sha256": "9f524ef93dc0abb49e04a8e0b67bb0e6f3475bfa52a7c6119ac82d1f59f51449"
+  },
+  {
+   "node": "403",
+   "file": "normal_00002_.png",
+   "bytes": 3867241,
+   "sha256": "d81486d67293f3275284722c6e543cfa1ea2dd6dac16ea91631ece795e429ea7"
+  },
+  {
+   "node": "402",
+   "file": "basecolor_00002_.png",
+   "bytes": 3846139,
+   "sha256": "dad4c3a272bd5540d7ced60a840570c3c0fcd79b1d15c51e23d7c2f3a55d4bbd"
+  },
+  {
+   "node": "401",
+   "file": "textured_00002_.glb",
+   "bytes": 9911084,
+   "sha256": "7ef8a8e0a2db1d3be34f24b19c85e5f14f6b8bf1e401afcef86e9ca9439de0e6"
+  }
+ ],
+ "queue_before": {
+  "running": 0,
+  "pending": 0
+ }
+}

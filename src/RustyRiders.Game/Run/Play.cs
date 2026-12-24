@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json;
 using Rusty.Engine;
 using Rusty.Engine.Input;
@@ -8,6 +9,7 @@ using RustyRiders.Game.Items;
 using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
+using RustyRiders.Game.Range;
 
 namespace RustyRiders.Game.Run;
 
@@ -20,6 +22,7 @@ internal sealed class Play : IDisposable
 {
     private readonly Walker walker;
     private readonly MechanicsDefinition mechanics;
+    private RangeScene? range;
 
     internal Play(IEngineContext engine, Walker walker, float bodyRadius)
     {
@@ -46,19 +49,30 @@ internal sealed class Play : IDisposable
     internal Pickups Pickups { get; }
     internal LootTables Loot { get; }
     internal ItemCatalog Items { get; }
+    internal MechanicsDefinition Mechanics => mechanics;
     internal MechanicsMessages MechanicsText => mechanics.Text;
 
-    /// <summary>Takes up a scene: a level's chase and caches by the run's depth and reward; the gallery has neither.</summary>
+    /// <summary>Takes up a scene: a level's chase and caches, the combat range's wanderers and physics clutter, or the gallery.</summary>
     internal void Enter(IWalkScene scene, string tileset, int seed, int depth, float rewardMultiplier)
     {
         Combat.Enter(scene.Session);
         if (scene is LevelScene level)
         {
+            range = null;
             Enemies.Enter(level, depth, seed);
             Pickups.Enter(level.Points.Caches, tileset, seed, rewardMultiplier);
         }
+        else if (scene is RangeScene rangeScene)
+        {
+            range = rangeScene;
+            Enemies.EnterRange(rangeScene.Session, rangeScene.Definition.ToWanderArea(), seed);
+            rangeScene.SetTargetCount(Enemies.AliveCount);
+            Pickups.Leave();
+            Combat.EquipAllAndRefill();
+        }
         else
         {
+            range = null;
             Enemies.Leave();
             Pickups.Leave();
         }
@@ -73,22 +87,29 @@ internal sealed class Play : IDisposable
     }
 
     /// <summary>
-    /// The player's controls this update: number keys take a carried weapon into the main hand; E opens or takes, Q uses
-    /// the ready consumable, the primary and secondary buttons use the main and off hands, R reloads. Nothing acts in the
-    /// gallery, in flight or while stunned; each hand acts unless its own action is under way, so one can strike while the
-    /// other recovers, and taking or using an item waits for both. Returns the world seconds what began now costs.
+    /// The player's controls this update: number keys take a carried weapon into the main hand; E uses a focused range
+    /// console button or opens/takes nearby pickups, Q uses the ready consumable, primary uses the main hand, R reloads.
+    /// Nothing acts in the gallery, in flight or while stunned. Returns the world seconds what began now costs.
     /// </summary>
-    internal float Act(PhysicalInputState physical, bool inLevel)
+    internal float Act(PhysicalInputState physical, bool combatActive)
     {
         KeyboardControl[] slots = [KeyboardControl.Digit1, KeyboardControl.Digit2, KeyboardControl.Digit3, KeyboardControl.Digit4,
             KeyboardControl.Digit5, KeyboardControl.Digit6, KeyboardControl.Digit7, KeyboardControl.Digit8, KeyboardControl.Digit9];
         for (int i = 0; i < slots.Length; i++)
             if (physical.Pressed(slots[i])) Combat.Select(i);
-        if (!inLevel || walker.Flying || Vitals.Stats.Effects.Stunned) return 0;
-        if (!Combat.Busy && physical.Pressed(KeyboardControl.KeyE) && Pickups.Use(walker.Feet, Inventory) is { } taken)
+        if (!combatActive || walker.Flying || Vitals.Stats.Effects.Stunned) return 0;
+        if (!Combat.Busy && physical.Pressed(KeyboardControl.KeyE))
         {
-            Combat.Announce(taken.Notice);
-            return taken.Seconds;
+            if (range?.UseButton(walker.Feet, walker.EyePosition, walker.Forward) is { } button)
+            {
+                TriggerRangeButton(button);
+                return 0;
+            }
+            if (Pickups.Use(walker.Feet, Inventory) is { } taken)
+            {
+                Combat.Announce(taken.Notice);
+                return taken.Seconds;
+            }
         }
         if (!Combat.Busy && physical.Pressed(KeyboardControl.KeyQ) && Inventory.Use(mechanics) is { } used)
         {
@@ -138,12 +159,64 @@ internal sealed class Play : IDisposable
         return changed;
     }
 
-    /// <summary>One world step: effects, enemies, the player's action and shots, then the body. Returns whether the player fell.</summary>
+    /// <summary>What the E use key would activate right now, for the HUD prompt.</summary>
+    internal string Prompt(Vector3 feet, Vector3 eye, Vector3 forward) =>
+        range?.Prompt(feet, eye, forward) is { Length: > 0 } buttonPrompt ? buttonPrompt : Pickups.Prompt(feet);
+
+    /// <summary>Triggers a combat range console button action and announces its authored notice.</summary>
+    internal string TriggerRangeButton(RangeButtonDefinition button)
+    {
+        string notice = button.Action switch
+        {
+            RangeButtonAction.RespawnEnemies => RespawnRangeTargets(button.Notice),
+            RangeButtonAction.ResetProps => ResetRangeProps(button.Notice),
+            RangeButtonAction.Armory => RefillArmory(button.Notice),
+            _ => "",
+        };
+        if (notice.Length > 0) Combat.Announce(notice);
+        return notice;
+    }
+
+    internal string RespawnRangeTargets(string? template = null)
+    {
+        if (range is null) return "Not in the combat range.";
+        int count = Enemies.RespawnRange();
+        range.SetTargetCount(count);
+        string msg = Template.Fill(template ?? range.Definition.Buttons.First(b => b.Action == RangeButtonAction.RespawnEnemies).Notice, ("count", count));
+        Combat.Announce(msg);
+        return msg;
+    }
+
+    internal string ResetRangeProps(string? template = null)
+    {
+        if (range is null) return "Not in the combat range.";
+        int count = range.Props.Reset();
+        string msg = Template.Fill(template ?? range.Definition.Buttons.First(b => b.Action == RangeButtonAction.ResetProps).Notice, ("count", count));
+        Combat.Announce(msg);
+        return msg;
+    }
+
+    private string RefillArmory(string notice)
+    {
+        Combat.EquipAllAndRefill();
+        return notice;
+    }
+
+    /// <summary>One world step: effects, enemies, range physics, the player's action and shots, then the body. Returns whether the player fell.</summary>
     internal bool Step(float seconds, FpsInputFrame frame, bool jump)
     {
         Vitals.Step(seconds);
         Enemies.Step(seconds, Combat.Actor);
-        Combat.Step(seconds, Enemies.Living);
+        if (range is { } r)
+        {
+            Combat.Step(seconds, [.. Enemies.Living, .. r.Props.Targets]);
+            r.Step(seconds);
+            r.SetTargetCount(Enemies.AliveCount);
+        }
+        else
+        {
+            Combat.Step(seconds, Enemies.Living);
+        }
         walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet));
         return Vitals.Defeated;
     }

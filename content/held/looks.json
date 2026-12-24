@@ -11,9 +11,9 @@
           0.2562
         ],
         "hand": [
-          7.2,
-          -99.2,
-          2.2
+          -90.0,
+          0.0,
+          -68.0
         ]
       },
       "box": {
@@ -48,6 +48,10 @@
           -178.1,
           -16.9
         ]
+      },
+      "solvedGrips": {
+        "parahuman-mercenary": "held/grips/rift-blade-parahuman-mercenary.json",
+        "parahuman-shieldmaiden": "held/grips/rift-blade-parahuman-shieldmaiden.json"
       },
       "landmarks": {
         "backstrapTop": [
@@ -122,7 +126,9 @@
         ]
       },
       "solvedGrips": {
-        "shared": "held/grips/maul-shared.json"
+        "shared": "held/grips/maul-shared.json",
+        "parahuman-mercenary": "held/grips/maul-parahuman-mercenary.json",
+        "parahuman-shieldmaiden": "held/grips/maul-parahuman-shieldmaiden.json"
       },
       "landmarks": {
         "backstrapTop": [
@@ -185,6 +191,10 @@
           -5.2,
           -0.3
         ]
+      },
+      "solvedGrips": {
+        "parahuman-mercenary": "held/grips/laser-flintlock-parahuman-mercenary.json",
+        "parahuman-shieldmaiden": "held/grips/laser-flintlock-parahuman-shieldmaiden.json"
       },
       "shape": {
         "main": {
@@ -287,6 +297,10 @@
           117.0,
           -44.0
         ]
+      },
+      "solvedGrips": {
+        "parahuman-mercenary": "held/grips/ember-wand-parahuman-mercenary.json",
+        "parahuman-shieldmaiden": "held/grips/ember-wand-parahuman-shieldmaiden.json"
       },
       "landmarks": {
         "backstrapTop": [
@@ -409,6 +423,10 @@
           16,
           16
         ]
+      },
+      "solvedGrips": {
+        "parahuman-mercenary": "held/grips/coach-gun-parahuman-mercenary.json",
+        "parahuman-shieldmaiden": "held/grips/coach-gun-parahuman-shieldmaiden.json"
       },
       "shape": {
         "main": {

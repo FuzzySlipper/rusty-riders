@@ -1,0 +1,108 @@
+{
+  "schema": "rusty-riders.solved-grip/1",
+  "source": "studio motion grip --rig-glb (pistol-fire)",
+  "fit": {
+    "score": 97,
+    "touchingCount": 5,
+    "maxPenetrationMm": 0.5,
+    "missedFingers": [],
+    "repairsTried": 1,
+    "palmGapMm": 0
+  },
+  "handMetrics": {
+    "palmWidthMm": 72.1,
+    "palmLengthMm": 112.6,
+    "palmHollowOffsetMm": 10.7
+  },
+  "object": {
+    "in_canonical": {
+      "position": [
+        -0.00579,
+        0.0552,
+        -0.02298
+      ],
+      "rotation": [
+        0.43439,
+        0.52411,
+        -0.52677,
+        0.50905
+      ]
+    }
+  },
+  "shape": {
+    "fingers": [
+      [
+        -48.8,
+        -62.1,
+        -82.4
+      ],
+      [
+        13.0,
+        4.6,
+        -41.8
+      ],
+      [
+        1.4,
+        -4.5,
+        -54.7
+      ],
+      [
+        10.6,
+        -4.9,
+        -21.2
+      ]
+    ],
+    "thumb": [
+      [
+        38.7,
+        16.4
+      ],
+      [
+        -42.2,
+        52.2
+      ],
+      [
+        23.0,
+        75.0
+      ]
+    ]
+  },
+  "knuckles": {
+    "fingers": [
+      [
+        13.2,
+        7.9,
+        -37.4
+      ],
+      [
+        75.0,
+        74.6,
+        3.2
+      ],
+      [
+        63.4,
+        65.5,
+        -9.7
+      ],
+      [
+        72.6,
+        64.1,
+        23.8
+      ]
+    ],
+    "thumb": [
+      [
+        48.7,
+        37.4
+      ],
+      [
+        -16.2,
+        -19.8
+      ],
+      [
+        0.0,
+        0.0
+      ]
+    ]
+  }
+}

@@ -24,7 +24,7 @@ internal interface IActionActor
 /// surface); <see cref="TurnedAside"/> when a hit contribution prevented it.
 /// </summary>
 internal sealed record ActionImpact(ActionDefinition Action, IActionActor User, IActionActor? Target, Vector3 End, int Damage, bool Defeated,
-    bool Surface = false, bool TurnedAside = false);
+    bool Surface = false, bool TurnedAside = false, Vector3? Direction = null);
 
 /// <summary>
 /// A projectile in flight: who shot it, its action, where it is, its heading, how far it may still go, and the bodies it
@@ -70,7 +70,7 @@ internal sealed partial class ActionResolution(IEngineContext engine, SpatialSes
             case DeliveryKind.Self:
                 return [new(action, user, null, user.Eye, 0, false)];
             case DeliveryKind.Hitscan:
-                return [First(action, user, Cast(user, aim, d.Range, living), user.Eye + aim * d.Range, living)];
+                return [First(action, user, Cast(user, aim, d.Range, living), user.Eye + aim * d.Range, living, aim)];
             case DeliveryKind.Melee:
                 return Melee(action, user, aim, living, action.Timing.Commit * scale);
             case DeliveryKind.Projectile:
@@ -94,7 +94,7 @@ internal sealed partial class ActionResolution(IEngineContext engine, SpatialSes
                 living.Select(t => t.Hitbox).ToArray(), new[] { shot.User.Entity }, ReadOnlyMemory<SpatialEntityCollider>.Empty));
             shot.Position = next;
             shot.Travelled += travel;
-            if (hit.Present) { impacts.Add(First(shot.Action, shot.User, hit, hit.Point, living)); projectiles.Remove(shot); }
+            if (hit.Present) { impacts.Add(First(shot.Action, shot.User, hit, hit.Point, living, shot.Heading)); projectiles.Remove(shot); }
             else if (shot.Travelled >= shot.Action.Delivery.Range - 1e-4f) { impacts.Add(new(shot.Action, shot.User, null, next, 0, false)); projectiles.Remove(shot); }
         }
         return impacts.ToArray();
@@ -156,12 +156,12 @@ internal sealed partial class ActionResolution(IEngineContext engine, SpatialSes
             new[] { user.Entity }, living.Select(t => t.Hitbox).ToArray()));
 
     // The body a query met, if any, takes the hit; a surface or nothing ends the action there.
-    private ActionImpact First(ActionDefinition action, IActionActor user, SpatialHit hit, Vector3 miss, IActionActor[] living)
+    private ActionImpact First(ActionDefinition action, IActionActor user, SpatialHit hit, Vector3 miss, IActionActor[] living, Vector3? direction = null)
     {
         IActionActor? target = hit.Present && hit.Kind == SpatialHitKind.Entity ? living.FirstOrDefault(t => t.Entity == hit.Entity) : null;
-        if (target is null) return new(action, user, null, hit.Present ? hit.Point : miss, 0, false, hit.Present);
+        if (target is null) return new(action, user, null, hit.Present ? hit.Point : miss, 0, false, hit.Present, Direction: direction);
         int? taken = Hit(action, user, target);
-        return new(action, user, target, hit.Point, taken ?? 0, !target.Alive, TurnedAside: taken is null);
+        return new(action, user, target, hit.Point, taken ?? 0, !target.Alive, TurnedAside: taken is null, Direction: direction);
     }
 
     // Every body whose box overlaps the area's box and has a clear line from its centre.

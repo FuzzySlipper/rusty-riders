@@ -1,0 +1,683 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "ual-pistol-shoot",
+  "name": "ual_pistol_shoot",
+  "description": "Extracted from clip \"Pistol_Shoot\" (0.63s, tol 2°).",
+  "fps": 30,
+  "duration": 0.633,
+  "loop": true,
+  "stance": "relaxed",
+  "layers": [
+    {
+      "track": "pelvis.height",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -0.038
+        ],
+        [
+          0.633,
+          -0.038
+        ]
+      ]
+    },
+    {
+      "track": "pelvis.tilt",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -5.419
+        ],
+        [
+          0.633,
+          -5.419
+        ]
+      ]
+    },
+    {
+      "track": "spine.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          22.616
+        ],
+        [
+          0.633,
+          22.616
+        ]
+      ]
+    },
+    {
+      "track": "spine.twist",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -24.831
+        ],
+        [
+          0.633,
+          -24.831
+        ]
+      ]
+    },
+    {
+      "track": "head.nod",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          21.636
+        ],
+        [
+          0.133,
+          15.197
+        ],
+        [
+          0.4,
+          21.182
+        ],
+        [
+          0.633,
+          21.636
+        ]
+      ]
+    },
+    {
+      "track": "head.tilt",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -7.407
+        ],
+        [
+          0.633,
+          -7.407
+        ]
+      ]
+    },
+    {
+      "track": "head.turn",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -0.613
+        ],
+        [
+          0.367,
+          -2.632
+        ],
+        [
+          0.633,
+          -0.613
+        ]
+      ]
+    },
+    {
+      "track": "L.shrug",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -6.544
+        ],
+        [
+          0.633,
+          -6.544
+        ]
+      ]
+    },
+    {
+      "track": "R.shrug",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -10
+        ],
+        [
+          0.633,
+          -10
+        ]
+      ]
+    },
+    {
+      "track": "L.arm.raise",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          56.176
+        ],
+        [
+          0.033,
+          48.421
+        ],
+        [
+          0.4,
+          55.8
+        ],
+        [
+          0.633,
+          56.176
+        ]
+      ]
+    },
+    {
+      "track": "R.arm.raise",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          77.394
+        ],
+        [
+          0.033,
+          67.258
+        ],
+        [
+          0.4,
+          79.122
+        ],
+        [
+          0.633,
+          77.394
+        ]
+      ]
+    },
+    {
+      "track": "L.arm.direction",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          104.217
+        ],
+        [
+          0.033,
+          101.726
+        ],
+        [
+          0.633,
+          104.217
+        ]
+      ]
+    },
+    {
+      "track": "R.arm.direction",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          92.114
+        ],
+        [
+          0.033,
+          81.586
+        ],
+        [
+          0.4,
+          92.309
+        ],
+        [
+          0.633,
+          92.114
+        ]
+      ]
+    },
+    {
+      "track": "L.arm.twist",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -54.396
+        ],
+        [
+          0.033,
+          -56.55
+        ],
+        [
+          0.633,
+          -54.396
+        ]
+      ]
+    },
+    {
+      "track": "R.arm.twist",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -48.502
+        ],
+        [
+          0.033,
+          -51.317
+        ],
+        [
+          0.633,
+          -48.502
+        ]
+      ]
+    },
+    {
+      "track": "L.elbow.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          49.048
+        ],
+        [
+          0.033,
+          65.673
+        ],
+        [
+          0.4,
+          49.907
+        ],
+        [
+          0.633,
+          49.048
+        ]
+      ]
+    },
+    {
+      "track": "R.elbow.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          15.496
+        ],
+        [
+          0.033,
+          38.102
+        ],
+        [
+          0.133,
+          33.606
+        ],
+        [
+          0.333,
+          13.895
+        ],
+        [
+          0.4,
+          10.054
+        ],
+        [
+          0.633,
+          15.496
+        ]
+      ]
+    },
+    {
+      "track": "L.forearm.turn",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          80
+        ],
+        [
+          0.633,
+          80
+        ]
+      ]
+    },
+    {
+      "track": "R.forearm.turn",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          36.715
+        ],
+        [
+          0.633,
+          36.715
+        ]
+      ]
+    },
+    {
+      "track": "L.wrist.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -23.642
+        ],
+        [
+          0.033,
+          -33.156
+        ],
+        [
+          0.4,
+          -24.114
+        ],
+        [
+          0.633,
+          -23.642
+        ]
+      ]
+    },
+    {
+      "track": "R.wrist.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -5.822
+        ],
+        [
+          0.033,
+          -8.121
+        ],
+        [
+          0.367,
+          -2.318
+        ],
+        [
+          0.633,
+          -5.822
+        ]
+      ]
+    },
+    {
+      "track": "L.wrist.tilt",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          20
+        ],
+        [
+          0.633,
+          20
+        ]
+      ]
+    },
+    {
+      "track": "R.wrist.tilt",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          13.33
+        ],
+        [
+          0.067,
+          20
+        ],
+        [
+          0.333,
+          20
+        ],
+        [
+          0.467,
+          15.032
+        ],
+        [
+          0.633,
+          13.33
+        ]
+      ]
+    },
+    {
+      "track": "L.hand.curl",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          0.416
+        ],
+        [
+          0.633,
+          0.416
+        ]
+      ]
+    },
+    {
+      "track": "R.hand.curl",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          0.476
+        ],
+        [
+          0.633,
+          0.476
+        ]
+      ]
+    },
+    {
+      "track": "L.hand.spread",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -0.492
+        ],
+        [
+          0.633,
+          -0.492
+        ]
+      ]
+    },
+    {
+      "track": "R.hand.spread",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -0.873
+        ],
+        [
+          0.633,
+          -0.873
+        ]
+      ]
+    },
+    {
+      "track": "L.leg.raise",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          17.394
+        ],
+        [
+          0.633,
+          17.394
+        ]
+      ]
+    },
+    {
+      "track": "R.leg.raise",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -9.869
+        ],
+        [
+          0.633,
+          -9.869
+        ]
+      ]
+    },
+    {
+      "track": "L.leg.out",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          16.254
+        ],
+        [
+          0.633,
+          16.254
+        ]
+      ]
+    },
+    {
+      "track": "R.leg.out",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          16.582
+        ],
+        [
+          0.633,
+          16.582
+        ]
+      ]
+    },
+    {
+      "track": "L.leg.twist",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -2.435
+        ],
+        [
+          0.633,
+          -2.435
+        ]
+      ]
+    },
+    {
+      "track": "L.knee.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          26.347
+        ],
+        [
+          0.633,
+          26.347
+        ]
+      ]
+    },
+    {
+      "track": "R.knee.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          21.181
+        ],
+        [
+          0.633,
+          21.181
+        ]
+      ]
+    },
+    {
+      "track": "L.ankle.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -4.872
+        ],
+        [
+          0.633,
+          -4.872
+        ]
+      ]
+    },
+    {
+      "track": "R.ankle.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          6.33
+        ],
+        [
+          0.633,
+          6.33
+        ]
+      ]
+    },
+    {
+      "track": "L.ankle.tilt",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          8.05
+        ],
+        [
+          0.633,
+          8.05
+        ]
+      ]
+    },
+    {
+      "track": "R.ankle.tilt",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          14.904
+        ],
+        [
+          0.633,
+          14.904
+        ]
+      ]
+    }
+  ]
+}

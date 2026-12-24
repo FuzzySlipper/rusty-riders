@@ -203,10 +203,33 @@
 .riders-ui .resistance { display: flex; align-items: center; gap: calc(8 * var(--u)); }
 .riders-ui .resistance .icon { width: calc(26 * var(--u)); height: calc(26 * var(--u)); }
 
+/* Main / pause menu: centred column over the held world using the same horned panel frame */
+.riders-ui .menu-foreground { background: #050307b8; }
+.riders-ui .menu-screen { width: min(calc(460 * var(--u)), 90vw); }
+.riders-ui .menu-subtitle { margin: calc(2 * var(--u)) 0 calc(14 * var(--u)); text-align: center; font-size: var(--small); color: var(--muted); }
+.riders-ui .menu-actions, .riders-ui .menu-debug, .riders-ui .menu-footer-actions { display: grid; gap: calc(8 * var(--u)); }
+.riders-ui .menu-footer-actions { margin-top: calc(14 * var(--u)); }
+.riders-ui .menu-btn { width: 100%; padding: calc(9 * var(--u)) calc(14 * var(--u)); display: flex; align-items: center; justify-content: space-between;
+  gap: calc(10 * var(--u)); color: var(--ink); font: calc(15 * var(--u))/1.2 Alagard, serif; letter-spacing: .04em; cursor: pointer;
+  background: radial-gradient(#24171f, #110b13); border: var(--u) solid var(--line-violet); border-radius: calc(4 * var(--u));
+  box-shadow: inset 0 0 calc(10 * var(--u)) #000a; text-shadow: 0 1px 2px #000; }
+.riders-ui .menu-btn.primary { border-color: var(--gold); background: radial-gradient(#352024, #170d12); color: #fff1d4; }
+.riders-ui .menu-btn[data-current] { border-color: var(--green); box-shadow: inset 0 0 calc(10 * var(--u)) #000a, 0 0 calc(6 * var(--u)) #9cf27a66; }
+.riders-ui .menu-btn.quiet { opacity: .82; justify-content: center; }
+.riders-ui .menu-btn small { font: var(--tiny) system-ui, sans-serif; letter-spacing: 0; color: var(--muted); }
+.riders-ui .menu-btn:hover, .riders-ui .menu-btn:focus-visible { border-color: var(--gold); box-shadow: inset 0 0 calc(10 * var(--u)) #000a, 0 0 calc(8 * var(--u)) #ffd27a80; outline: none; }
+.riders-ui .menu-field { display: flex; align-items: center; justify-content: space-between; gap: calc(12 * var(--u));
+  padding: calc(7 * var(--u)) calc(14 * var(--u)); background: #100a12cc; border: var(--u) solid #6d5a8688; border-radius: calc(4 * var(--u));
+  font-size: var(--small); color: var(--muted); }
+.riders-ui .menu-field select { background: #1b111c; color: var(--ink); border: var(--u) solid var(--line-violet); border-radius: calc(3 * var(--u));
+  padding: calc(4 * var(--u)) calc(8 * var(--u)); font: var(--small) ui-monospace, monospace; cursor: pointer; }
+.riders-ui .menu-field select:focus-visible { border-color: var(--gold); outline: none; }
+
 /* Developer shell (developer sessions only): the Engine shell docked at the left, clear of the main hand. */
-.riders-ui .developer-host { position:absolute; inset:0; pointer-events:none; }
+.riders-ui .developer-host { position:absolute; inset:0; pointer-events:none; z-index:20; }
 .riders-ui .developer-host > * { pointer-events:auto; }
 .riders-ui .rusty-developer-shell { --rusty-shell-width:28rem; }
-.riders-ui .rusty-developer-shell__panel--view { height:22vh; }
-.riders-ui .rusty-developer-shell__panel--tunables { flex:none; height:34vh; }
-.riders-ui .developer-error { position:absolute; top:0.75rem; left:0.75rem; max-width:24rem; padding:0.75rem; background:#1b1d18ee; color:#eee; font-size:0.75rem; }
+.riders-ui .rusty-developer-shell__panel--view { height:38vh; }
+.riders-ui .developer-error { position:absolute; top:0.75rem; left:0.75rem; max-width:28rem; padding:0.65rem 0.85rem; display:flex; align-items:center;
+  gap:0.75rem; background:#1b121fee; border:1px dashed #c86bd8; border-radius:4px; color:#f0e2f4; font:0.78rem/1.35 ui-monospace,monospace; }
+.riders-ui .developer-error button { background:#2d1a34; color:#f0e2f4; border:1px solid #c86bd8; border-radius:3px; padding:0.2rem 0.5rem; cursor:pointer; }

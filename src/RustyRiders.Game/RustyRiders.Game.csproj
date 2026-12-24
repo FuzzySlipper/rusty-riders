@@ -34,6 +34,7 @@
 
   <ItemGroup>
     <RustyEngineProductInputIntent Include="riders.inventory" Value="payload:riders.inventory.v1" />
+    <RustyEngineProductInputIntent Include="riders.menu" Value="payload:riders.menu.v1" />
     <!-- The held presentation reloads in place under rusty dev (RustyRidersProduct.ReloadHeld). -->
     <RustyEngineLiveContent Include="held/looks.json" />
     <RustyEngineLiveContent Include="held/stances.json" />
@@ -46,9 +47,21 @@
     <RustyEngineLiveContent Include="held/rigs/leather.json" />
     <RustyEngineLiveContent Include="held/rigs/shared.json" />
     <RustyEngineLiveContent Include="held/rigs/psx.json" />
+    <RustyEngineLiveContent Include="held/rigs/parahuman-mercenary.json" />
+    <RustyEngineLiveContent Include="held/rigs/parahuman-shieldmaiden.json" />
     <RustyEngineLiveContent Include="held/clips.json" />
     <!-- Looks' solved grips (held/looks.json solvedGrips); list each one here so a new solve reloads in place. -->
     <RustyEngineLiveContent Include="held/grips/maul-shared.json" />
+    <RustyEngineLiveContent Include="held/grips/rift-blade-parahuman-mercenary.json" />
+    <RustyEngineLiveContent Include="held/grips/rift-blade-parahuman-shieldmaiden.json" />
+    <RustyEngineLiveContent Include="held/grips/laser-flintlock-parahuman-mercenary.json" />
+    <RustyEngineLiveContent Include="held/grips/laser-flintlock-parahuman-shieldmaiden.json" />
+    <RustyEngineLiveContent Include="held/grips/ember-wand-parahuman-mercenary.json" />
+    <RustyEngineLiveContent Include="held/grips/ember-wand-parahuman-shieldmaiden.json" />
+    <RustyEngineLiveContent Include="held/grips/maul-parahuman-mercenary.json" />
+    <RustyEngineLiveContent Include="held/grips/maul-parahuman-shieldmaiden.json" />
+    <RustyEngineLiveContent Include="held/grips/coach-gun-parahuman-mercenary.json" />
+    <RustyEngineLiveContent Include="held/grips/coach-gun-parahuman-shieldmaiden.json" />
     <PackageReference Include="Rusty.Engine" Version="[$(RustyEnginePackageVersion)]">
       <ExcludeAssets Condition="'$(RustyEngineUseSourceDevelopment)' == 'true'">compile;runtime</ExcludeAssets>
     </PackageReference>

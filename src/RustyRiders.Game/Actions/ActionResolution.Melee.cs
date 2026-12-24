@@ -19,9 +19,9 @@ internal sealed partial class ActionResolution
         switch (d.Melee.Kind)
         {
             case MeleeHitKind.Ray:
-                return [First(action, user, Cast(user, aim, d.Range, living), reach, living)];
+                return [First(action, user, Cast(user, aim, d.Range, living), reach, living, aim)];
             case MeleeHitKind.Sphere:
-                return Sphere(action, user, reach, living);
+                return Sphere(action, user, reach, living, aim);
             case MeleeHitKind.Sweep:
                 sweeps.Add(new(action, user, aim, commit, living.Select(t => t.Entity).ToHashSet()));
                 return [];
@@ -32,13 +32,13 @@ internal sealed partial class ActionResolution
                 // A user hugging a wall starts the thrust in it; then the blow is judged along its line alone.
                 if (hit.Present && hit.Kind != SpatialHitKind.Entity && (hit.StartSolid || hit.Distance < StartContact))
                     hit = Cast(user, aim, d.Range, living);
-                return [First(action, user, hit, reach, living)];
+                return [First(action, user, hit, reach, living, aim)];
             }
         }
     }
 
     // The nearest bodies (up to the limit) the sphere overlaps with a clear line from the eye.
-    private ActionImpact[] Sphere(ActionDefinition action, IActionActor user, Vector3 centre, IActionActor[] living)
+    private ActionImpact[] Sphere(ActionDefinition action, IActionActor user, Vector3 centre, IActionActor[] living, Vector3 aim)
     {
         SpatialContact[] contacts = engine.Spatial.OverlapContacts(SpatialContactQueryRequest.Overlap(session,
             SpatialShape.Sphere(action.Delivery.Radius), SpatialPose.At(centre), living.Select(t => t.Hitbox).ToArray(),
@@ -46,11 +46,11 @@ internal sealed partial class ActionResolution
         IActionActor[] struck = contacts.Where(c => c.Kind == SpatialHitKind.Entity)
             .Select(c => living.FirstOrDefault(t => t.Entity == c.Entity)).OfType<IActionActor>()
             .Where(t => Clear(user.Eye, t.Eye)).OrderBy(t => Vector3.Distance(user.Eye, t.Eye)).Take(action.Delivery.Melee.Limit).ToArray();
-        if (struck.Length == 0) return [new(action, user, null, centre, 0, false)];
+        if (struck.Length == 0) return [new(action, user, null, centre, 0, false, Direction: aim)];
         return struck.Select(target =>
         {
             int? taken = Hit(action, user, target);
-            return new ActionImpact(action, user, target, target.Eye, taken ?? 0, !target.Alive, TurnedAside: taken is null);
+            return new ActionImpact(action, user, target, target.Eye, taken ?? 0, !target.Alive, TurnedAside: taken is null, Direction: aim);
         }).ToArray();
     }
 
@@ -99,8 +99,10 @@ internal sealed partial class ActionResolution
             if (contact.Kind == SpatialHitKind.Entity)
             {
                 if (living.FirstOrDefault(t => t.Entity == contact.Entity) is not { } target || !sweep.Struck.Add(target.Entity)) continue;
+                Vector3 sweepMotion = Tip(sweep, to) - Tip(sweep, from);
+                Vector3 strikeDir = Vector3.Normalize(sweep.Aim * 0.7f + (sweepMotion.LengthSquared() > 1e-6f ? Vector3.Normalize(sweepMotion) * 0.55f : Vector3.Zero));
                 int? taken = Hit(action, sweep.User, target);
-                impacts.Add(new(action, sweep.User, target, contact.Point, taken ?? 0, !target.Alive, TurnedAside: taken is null));
+                impacts.Add(new(action, sweep.User, target, contact.Point, taken ?? 0, !target.Alive, TurnedAside: taken is null, Direction: strikeDir));
                 if (sweep.Struck.Count >= d.Melee.Limit) return true;
             }
             // A blade that starts a step inside a surface (its user hugging a wall) passes through it.

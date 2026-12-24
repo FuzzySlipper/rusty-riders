@@ -1,0 +1,23 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "name": "grip",
+  "fps": 30,
+  "duration": 1.0,
+  "loop": true,
+  "stance": "relaxed",
+  "layers": [
+    {
+      "track": "R.hand.curl",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [[0, 0.25], [1, 0.25]]
+    },
+    {
+      "track": "L.hand.curl",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [[0, 0.25], [1, 0.25]]
+    }
+  ]
+}

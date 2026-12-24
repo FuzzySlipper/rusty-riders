@@ -1,0 +1,13 @@
+{
+  "about": "First-person arms GLBs in content/art/fp-arms/ (ignored; synced via scripts/art-sync.sh).",
+  "parahuman-mercenary.glb": {
+    "from": "Headless 57-joint MPFB2 first-person Parahuman (mpfb-57-fps) exported via rusty-parahuman (`parahuman export --profile first-person --headless --eye-clearance 0.24`) from ../parahuman-baselines/characters/amiga_mercenary/parahuman.json, with 5 UAL clips + grip baked via `studio motion bake --rig mpfb-57-fps --skeleton-only` from authoring/assets/held/parahuman-clips/.",
+    "license": "Project-authored Parahuman baseline + CC0 Quaternius UAL1_Standard clips",
+    "command": "python3 authoring/tools/held/export-parahuman-arms.py --recipe ../parahuman-baselines/characters/amiga_mercenary/parahuman.json --out content/art/fp-arms/parahuman-mercenary.glb --clips authoring/assets/held/parahuman-clips/ual_sword_idle.motion.json authoring/assets/held/parahuman-clips/ual_sword_attack.motion.json authoring/assets/held/parahuman-clips/ual_pistol_idle.motion.json authoring/assets/held/parahuman-clips/ual_pistol_shoot.motion.json authoring/assets/held/parahuman-clips/ual_pistol_reload.motion.json"
+  },
+  "parahuman-shieldmaiden.glb": {
+    "from": "Headless 57-joint MPFB2 first-person Parahuman (mpfb-57-fps) exported via rusty-parahuman (`parahuman export --profile first-person --headless --eye-clearance 0.24`) from ../parahuman-baselines/characters/amiga_shieldmaiden/parahuman.json, with 5 UAL clips + grip baked via `studio motion bake --rig mpfb-57-fps --skeleton-only` from authoring/assets/held/parahuman-clips/.",
+    "license": "Project-authored Parahuman baseline + CC0 Quaternius UAL1_Standard clips",
+    "command": "python3 authoring/tools/held/export-parahuman-arms.py --recipe ../parahuman-baselines/characters/amiga_shieldmaiden/parahuman.json --out content/art/fp-arms/parahuman-shieldmaiden.glb --clips authoring/assets/held/parahuman-clips/ual_sword_idle.motion.json authoring/assets/held/parahuman-clips/ual_sword_attack.motion.json authoring/assets/held/parahuman-clips/ual_pistol_idle.motion.json authoring/assets/held/parahuman-clips/ual_pistol_shoot.motion.json authoring/assets/held/parahuman-clips/ual_pistol_reload.motion.json"
+  }
+}

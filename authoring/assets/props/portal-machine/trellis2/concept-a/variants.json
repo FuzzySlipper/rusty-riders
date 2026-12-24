@@ -1,0 +1,28 @@
+{
+ "variants": [
+  {
+   "seed_offset": 1,
+   "dir": "seed-1",
+   "glb": "seed-1/textured_00001_.glb",
+   "wall_seconds": 165.5
+  },
+  {
+   "seed_offset": 2,
+   "dir": "seed-2",
+   "glb": "seed-2/textured_00001_.glb",
+   "wall_seconds": 120.4
+  },
+  {
+   "seed_offset": 3,
+   "dir": "seed-3",
+   "glb": "seed-3/textured_00001_.glb",
+   "wall_seconds": 115.3
+  },
+  {
+   "seed_offset": 4,
+   "dir": "seed-4",
+   "glb": "seed-4/textured_00001_.glb",
+   "wall_seconds": 140.4
+  }
+ ]
+}

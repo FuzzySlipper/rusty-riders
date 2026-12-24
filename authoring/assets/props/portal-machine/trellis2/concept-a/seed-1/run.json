@@ -1,0 +1,68 @@
+{
+ "argv": [
+  "--image",
+  "authoring/assets/props/portal-machine/concepts/concept-a-ring-machine.png",
+  "--model",
+  "trellis2",
+  "--weights",
+  "bf16",
+  "--faces",
+  "10000",
+  "--tex-res",
+  "2048",
+  "--seed-offset",
+  "1",
+  "--out",
+  "authoring/assets/props/portal-machine/trellis2/concept-a/seed-1"
+ ],
+ "model": "trellis2",
+ "image": "authoring/assets/props/portal-machine/concepts/concept-a-ring-machine.png",
+ "image_sha256": "801a80947e0f99e19e5213ce0cd5a9a45fda49b210a2b68b9fdd2f73aa1889d2",
+ "prompt_id": "b27ef8de-92fb-4929-aaeb-7d55bbbc23dc",
+ "wall_seconds": 165.5,
+ "status": "success",
+ "faces_target": 10000,
+ "seed_offset": 1,
+ "tex_res": 2048,
+ "upsample_res": 1536,
+ "weights": "bf16",
+ "decimate": "midpoint",
+ "remesh_res": 256,
+ "min_vram_free_gib": 16.49,
+ "texture_image": null,
+ "views": {},
+ "fov": null,
+ "mask_source": "birefnet",
+ "comfy": "http://192.168.1.20:8188",
+ "dropped_inputs": [],
+ "files": [
+  {
+   "node": "404",
+   "file": "cutout_00001_.png",
+   "bytes": 854808,
+   "sha256": "5b971ad92cb8055b5ea11b3862ea0a14ddc61e58a61aa3aa4e6ff2b2ff7bafeb"
+  },
+  {
+   "node": "403",
+   "file": "normal_00001_.png",
+   "bytes": 3982619,
+   "sha256": "8a6115c23a9d3178a0086485f1686be6b120fe5bb107457727f266bf504fc6fe"
+  },
+  {
+   "node": "402",
+   "file": "basecolor_00001_.png",
+   "bytes": 4004921,
+   "sha256": "5a6d504d4bd4e58d6af38ab39ac6fabb5c984013a567c6174ea6201eb6d0e0c7"
+  },
+  {
+   "node": "401",
+   "file": "textured_00001_.glb",
+   "bytes": 11265776,
+   "sha256": "3d59f488f3938f631ee98445ac4c2d37c9f19b02487f585b05cabbcd112978de"
+  }
+ ],
+ "queue_before": {
+  "running": 0,
+  "pending": 0
+ }
+}

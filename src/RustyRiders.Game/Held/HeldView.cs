@@ -540,7 +540,8 @@ internal sealed class HeldView : IDisposable
         }
         (Vector3 grip, Quaternion look) = Grip(index);
         HeldLookDefinition own = held.Look(hands[index].Look)!;
-        return new(grip, look, own.Grips.Hand, closure, elbow, Shape: own.Shape?.Main, Solved: index == MainHand || !twoHanded ? own.Solved.GetValueOrDefault(Rig) : null,
+        SolvedGrip? solved = index == MainHand || !twoHanded ? own.Solved.GetValueOrDefault(Rig) : null;
+        return new(grip, look, own.Grips.Hand, closure, elbow, Shape: solved is not null ? null : own.Shape?.Main, Solved: solved,
             ShapeClip: index == MainHand && held.Clips.ShapesHand(Rig));
     }
 

@@ -1,0 +1,258 @@
+{
+  "schema": "motion-spec/1",
+  "rig": "parahuman-mpfb-123-v1",
+  "id": "ual-pistol-idle",
+  "name": "ual_pistol_idle",
+  "description": "Extracted from clip \"Pistol_Idle_Loop\" (1.67s, tol 2\u00b0).",
+  "fps": 30,
+  "duration": 1.667,
+  "loop": true,
+  "stance": "relaxed",
+  "layers": [
+    {
+      "track": "spine.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          1.75
+        ],
+        [
+          0.833,
+          3.52
+        ],
+        [
+          1.667,
+          1.75
+        ]
+      ]
+    },
+    {
+      "track": "spine.twist",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -3.01
+        ],
+        [
+          1.667,
+          -3.01
+        ]
+      ]
+    },
+    {
+      "track": "R.shrug",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -10
+        ],
+        [
+          1.667,
+          -10
+        ]
+      ]
+    },
+    {
+      "track": "R.arm.raise",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          79.43
+        ],
+        [
+          0.833,
+          76.18
+        ],
+        [
+          1.667,
+          79.43
+        ]
+      ]
+    },
+    {
+      "track": "R.arm.direction",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          82.31
+        ],
+        [
+          1.667,
+          82.31
+        ]
+      ]
+    },
+    {
+      "track": "R.arm.twist",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -48.491
+        ],
+        [
+          1.667,
+          -48.491
+        ]
+      ]
+    },
+    {
+      "track": "R.elbow.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          40.77
+        ],
+        [
+          0.767,
+          49.87
+        ],
+        [
+          1.667,
+          40.77
+        ]
+      ]
+    },
+    {
+      "track": "R.forearm.turn",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          36.386
+        ],
+        [
+          1.667,
+          36.386
+        ]
+      ]
+    },
+    {
+      "track": "R.wrist.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          -5.483
+        ],
+        [
+          0.767,
+          -9.702
+        ],
+        [
+          1.667,
+          -5.483
+        ]
+      ]
+    },
+    {
+      "track": "R.wrist.tilt",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0,
+          13.702
+        ],
+        [
+          0.733,
+          11.172
+        ],
+        [
+          1.667,
+          13.702
+        ]
+      ]
+    },
+    {
+      "track": "R.hand.curl",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0.0,
+          0.25
+        ],
+        [
+          1.667,
+          0.25
+        ]
+      ]
+    },
+    {
+      "track": "L.hand.curl",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0.0,
+          0.25
+        ],
+        [
+          1.667,
+          0.25
+        ]
+      ]
+    },
+    {
+      "track": "L.arm.raise",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0.0,
+          12.0
+        ],
+        [
+          1.667,
+          12.0
+        ]
+      ]
+    },
+    {
+      "track": "L.arm.direction",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0.0,
+          16.0
+        ],
+        [
+          1.667,
+          16.0
+        ]
+      ]
+    },
+    {
+      "track": "L.elbow.bend",
+      "mode": "set",
+      "ease": "linear",
+      "keys": [
+        [
+          0.0,
+          22.0
+        ],
+        [
+          1.667,
+          22.0
+        ]
+      ]
+    }
+  ]
+}

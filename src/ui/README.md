@@ -9,7 +9,9 @@ screen is a claim to a C# owner. The product project selects this directory and 
 
 | Module | Owns |
 | --- | --- |
-| `main.js` | Composition, which screen is open, focus and pause (I and C open screens, Esc closes); registers the title font from the facts |
+| `main.js` | Composition, main/pause menu and screen navigation, focus and pause (`Esc` menu, `I`/`C` screens, `` ` `` / `F2` developer console); registers the title font from the facts |
+| `menu-screen.js` | Main and pause menu: Play/Resume/Restart Rift Run plus Debug & Test options (Combat Range, Art Gallery, FP arm rig selector, Developer Console) |
+| `developer.js` | Engine developer shell (Console, Workbench, Main/Off grip views, Scene, Metrics) opened on `` ` `` or `F2` |
 | `hud.js` | The in-view HUD: vitals, hands, the chase banner, the world-time ring, notice, prompt, action, rift label, run summary, the developer block with the controls |
 | `inventory-screen.js` | Weapons (click for the main hand, right-click for the off hand), worn armour (click to take off), carried stacks (click to use or wear) |
 | `sheet-screen.js` | Attributes, derived stats with what they are made of, resistances by damage kind |
@@ -29,10 +31,9 @@ closes. Its claims still reach C# while paused (`HandlePausedIntents`).
   - objects (`inventory`, `sheet`).
   - Item and damage-kind icons are names from content (`icon` in `content/items/items.json` and
     `content/mechanics/damage.json`); the UI turns a name into `art/icons/<name>.png`.
-- **Intents.** The only intent is `riders.inventory` with contract `riders.inventory.v1`. It is declared in the project as a
-  `RustyEngineProductInputIntent`; an undeclared intent is dropped by the host. Its payload is
-  `{ action, index, hand }` with `action` one of `hold`, `wear`, `takeOff` or `use`. `Run/Play.HandleIntents`
-  applies it, and a claim that no longer fits does nothing.
+- **Intents.** Declared in the project as `RustyEngineProductInputIntent`; an undeclared intent is dropped by the host:
+  - `riders.inventory` (`riders.inventory.v1`): `{ action, index }` with `action` one of `hold`, `wear`, `takeOff` or `use` (`Run/Play.HandleIntents`).
+  - `riders.menu` (`riders.menu.v1`): `{ action, rig? }` with `action` one of `play`, `resume`, `restart`, `range`, `gallery`, `armRig`, `openMenu` or `quit` (`RustyRidersProduct.HandleMenuIntents`).
 
 ## Look: function first, ornaments on top
 

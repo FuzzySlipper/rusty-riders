@@ -1,0 +1,108 @@
+{
+  "schema": "rusty-riders.solved-grip/1",
+  "source": "studio motion grip --rig-glb (sword)",
+  "fit": {
+    "score": 99,
+    "touchingCount": 5,
+    "maxPenetrationMm": 0.2,
+    "missedFingers": [],
+    "repairsTried": 0,
+    "palmGapMm": 0
+  },
+  "handMetrics": {
+    "palmWidthMm": 62.8,
+    "palmLengthMm": 94.9,
+    "palmHollowOffsetMm": 8.9
+  },
+  "object": {
+    "in_canonical": {
+      "position": [
+        -0.0292,
+        0.06293,
+        -0.02561
+      ],
+      "rotation": [
+        -0.58718,
+        -0.58525,
+        -0.39684,
+        -0.39397
+      ]
+    }
+  },
+  "shape": {
+    "fingers": [
+      [
+        3.5,
+        -5.6,
+        -57.8
+      ],
+      [
+        13.0,
+        5.5,
+        -53.1
+      ],
+      [
+        8.4,
+        0.2,
+        -54.0
+      ],
+      [
+        -47.6,
+        30.5,
+        -25.7
+      ]
+    ],
+    "thumb": [
+      [
+        47.1,
+        30.4
+      ],
+      [
+        -26.1,
+        16.2
+      ],
+      [
+        -11.0,
+        20.1
+      ]
+    ]
+  },
+  "knuckles": {
+    "fingers": [
+      [
+        65.5,
+        64.4,
+        -12.8
+      ],
+      [
+        75.0,
+        75.5,
+        -8.1
+      ],
+      [
+        70.4,
+        70.2,
+        -9.0
+      ],
+      [
+        14.4,
+        99.5,
+        19.3
+      ]
+    ],
+    "thumb": [
+      [
+        57.1,
+        51.4
+      ],
+      [
+        -0.1,
+        -55.8
+      ],
+      [
+        -34.0,
+        -54.9
+      ]
+    ]
+  }
+}

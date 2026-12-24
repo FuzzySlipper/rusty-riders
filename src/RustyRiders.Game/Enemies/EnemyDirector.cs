@@ -35,6 +35,7 @@ internal sealed class EnemyDirector : IDisposable
     private ActionResolution? resolution;
     private LevelNavigation? navigation;
     private SpatialSession? session;
+    private WanderArea? rangeArea;
     private Vector3 entry;
     private Random random = new(0);
     private int depth, wave;
@@ -66,6 +67,7 @@ internal sealed class EnemyDirector : IDisposable
 
     /// <summary>The living enemies, for the player's actions to hit.</summary>
     internal IReadOnlyList<IActionActor> Living => enemies;
+    internal int AliveCount => enemies.Count;
     internal bool Active => resolution is not null;
 
     /// <summary>Enemies that fell since this was last read (what they drop is the loot owner's).</summary>
@@ -80,6 +82,7 @@ internal sealed class EnemyDirector : IDisposable
     internal void Enter(LevelScene level, int runDepth, int seed)
     {
         Clear();
+        rangeArea = null;
         session = level.Session;
         navigation = level.Navigation;
         resolution = new ActionResolution(engine, level.Session, mechanics);
@@ -92,6 +95,39 @@ internal sealed class EnemyDirector : IDisposable
         foreach (Vector3 spot in level.Points.Residents)
             for (int i = 0; i < catalog.Chase.ResidentsPerSpot; i++)
                 Spawn(ChaseTuning.Pick(catalog.Chase.ResidentKinds, random), spot, EnemyRole.Resident);
+    }
+
+    /// <summary>A combat test range begins: passive wandering targets spawn without a chase timer or attacks.</summary>
+    internal void EnterRange(SpatialSession rangeSession, WanderArea area, int seed)
+    {
+        Clear();
+        session = rangeSession;
+        navigation = null;
+        rangeArea = area;
+        resolution = new ActionResolution(engine, rangeSession, mechanics);
+        random = new Random(seed);
+        RespawnRange();
+    }
+
+    /// <summary>Clears any living or fallen range targets and spawns a fresh set of passive wanderers.</summary>
+    internal int RespawnRange()
+    {
+        if (rangeArea is not { } area) return 0;
+        enemies.Clear();
+        fallen.Clear();
+        corpses.Clear();
+        resolution?.Clear();
+        view.RetireAll();
+        foreach ((string kindId, Vector3 feet) in area.Spawns)
+        {
+            EnemyKind kind = catalog.Kind(kindId);
+            enemies.Add(new Enemy(nextEntity++, kind, mechanics, feet, EnemyRole.Wanderer)
+            {
+                Yaw = (float)(random.NextDouble() * Math.Tau),
+                PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble()) * .5f,
+            });
+        }
+        return enemies.Count;
     }
 
     /// <summary>Sets the time left before the chase begins (developer overrides); 0 brings the first wave at once.</summary>
@@ -111,6 +147,7 @@ internal sealed class EnemyDirector : IDisposable
         Clear();
         resolution = null;
         navigation = null;
+        rangeArea = null;
         session = null;
     }
 
@@ -120,8 +157,8 @@ internal sealed class EnemyDirector : IDisposable
     /// </summary>
     internal void Step(float seconds, IActionActor player)
     {
-        if (resolution is null || navigation is null || session is null) return;
-        Escalate(seconds);
+        if (resolution is null || session is null) return;
+        if (rangeArea is null && navigation is not null) Escalate(seconds);
         Vector3 target = player.Position;
         foreach (Enemy enemy in enemies.ToArray())
         {
@@ -129,6 +166,11 @@ internal sealed class EnemyDirector : IDisposable
             enemy.HurtFor = MathF.Max(0, enemy.HurtFor - seconds);
             if (!enemy.Alive) continue;
             Sense(enemy, player);
+            if (enemy.Role == EnemyRole.Wanderer)
+            {
+                MoveWanderer(enemy, seconds);
+                continue;
+            }
             ActionDefinition action = actions.Action(enemy.Kind.Action)!;
             float distance = Vector3.Distance(Planar(enemy.Feet), Planar(target));
             bool sees = resolution.Clear(enemy.Eye, player.Eye);
@@ -144,7 +186,7 @@ internal sealed class EnemyDirector : IDisposable
         foreach (Enemy enemy in enemies.Where(e => !e.Alive).ToArray())
         {
             enemies.Remove(enemy);
-            fallen.Add(enemy);
+            if (enemy.Role != EnemyRole.Wanderer) fallen.Add(enemy);
             corpses.Add(enemy);
         }
         if (corpses.Count > CorpsesKept) corpses.RemoveRange(0, corpses.Count - CorpsesKept);
@@ -170,10 +212,12 @@ internal sealed class EnemyDirector : IDisposable
     {
         if (resolution is null) return ("", "");
         ChaseMessages text = catalog.Text;
+        string hostiles = enemies.Count == 0 ? "" : Template.Fill(text.Alive, ("count", enemies.Count));
+        if (rangeArea is not null) return ("", hostiles);
         string chase = chaseLeft > 0
             ? chaseLeft <= catalog.Chase.WarningSeconds ? text.Warning : Template.Fill(text.Chase, ("seconds", MathF.Ceiling(chaseLeft)))
             : Template.Fill(text.Wave, ("wave", wave + 1), ("seconds", MathF.Ceiling(waveLeft)));
-        return (chase, enemies.Count == 0 ? "" : Template.Fill(text.Alive, ("count", enemies.Count)));
+        return (chase, hostiles);
     }
 
     public void Dispose()
@@ -210,16 +254,17 @@ internal sealed class EnemyDirector : IDisposable
     }
 
     // A resident notices the player it can see within its sight and field of view, or hears within its hearing, or that hurts it.
+    // A range wanderer still flinches when hurt, but never alerts, chases or attacks.
     private void Sense(Enemy enemy, IActionActor player)
     {
         int health = enemy.Stats.Track(ActorStats.HealthTrack).ValueInt;
         if (health < enemy.LastHealth && enemy.LastHealth != int.MaxValue)
         {
-            enemy.Aware = true;
+            if (enemy.Role != EnemyRole.Wanderer) enemy.Aware = true;
             enemy.HurtFor = Flinch;
         }
         enemy.LastHealth = health;
-        if (enemy.Aware) return;
+        if (enemy.Role == EnemyRole.Wanderer || enemy.Aware) return;
         Vector3 to = player.Position - enemy.Position;
         float distance = to.Length();
         if (distance <= enemy.Kind.Hearing) { enemy.Aware = true; return; }
@@ -273,6 +318,60 @@ internal sealed class EnemyDirector : IDisposable
         if (!enemy.Aware && movement != Vector2.Zero) enemy.Yaw = heading;
     }
 
+    // A range wanderer strolls calmly between random points inside its authored area, pausing briefly at each.
+    private void MoveWanderer(Enemy enemy, float seconds)
+    {
+        Vector3 wish = Vector3.Zero;
+        if (rangeArea is { } area && !enemy.Stats.Effects.Stunned && enemy.HurtFor <= 0)
+        {
+            if (enemy.PauseLeft > 0)
+            {
+                enemy.PauseLeft = MathF.Max(0, enemy.PauseLeft - seconds);
+                if (enemy.PauseLeft <= 0) enemy.Waypoint = PickWanderPoint(area);
+            }
+            else
+            {
+                enemy.Waypoint ??= PickWanderPoint(area);
+                Vector3 to = Planar(enemy.Waypoint.Value - enemy.Feet);
+                if (to.Length() < WaypointReached)
+                {
+                    enemy.Waypoint = null;
+                    enemy.PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble());
+                }
+                else
+                {
+                    wish = Vector3.Normalize(to) * area.MoveScale;
+                    Face(enemy, enemy.Waypoint.Value, seconds);
+                }
+            }
+        }
+        foreach (Enemy other in enemies)
+        {
+            if (other == enemy || !other.Alive) continue;
+            Vector3 apart = Planar(enemy.Feet - other.Feet);
+            float gap = apart.Length();
+            if (gap > 1e-3f && gap < catalog.Chase.Separation) wish += apart / gap * (1 - gap / catalog.Chase.Separation);
+        }
+        float pace = (float)enemy.Stats.Pace;
+        Vector2 movement = Vector2.Zero;
+        float heading = enemy.Yaw;
+        if (wish.LengthSquared() > 1e-4f)
+        {
+            heading = MathF.Atan2(wish.X, -wish.Z);
+            movement = new Vector2(0, MathF.Min(1, wish.Length()) * pace);
+        }
+        CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(session!, enemy.Centre, enemy.Motion, default,
+            ReadOnlyMemory<CharacterObstacle>.Empty, ReadOnlyMemory<CharacterMeshInstance>.Empty, bodies[enemy.Kind.Id],
+            new CharacterControllerCommand(movement, heading, false, false, false, enemy.Stats.Effects.KnockbackVelocity(enemy.Feet), Vector3.Zero,
+                seconds, ++enemy.Sequence)));
+        enemy.Centre = receipt.Transform.Translation;
+        enemy.Motion = receipt.Motion;
+    }
+
+    private Vector3 PickWanderPoint(WanderArea area) => new(
+        float.Lerp(area.Min.X, area.Max.X, (float)random.NextDouble()), 0,
+        float.Lerp(area.Min.Y, area.Max.Y, (float)random.NextDouble()));
+
     // The direction to the next waypoint toward the target, re-planned on the tuning's interval or when it is reached.
     private Vector3 Route(Enemy enemy, Vector3 target, float seconds)
     {
@@ -302,3 +401,7 @@ internal sealed class EnemyDirector : IDisposable
 
     private static Vector3 Planar(Vector3 v) => v with { Y = 0 };
 }
+
+/// <summary>An open wandering area for passive shooting-gallery targets: bounds in XZ, pause range, speed share and spawn spots.</summary>
+internal sealed record WanderArea(Vector2 Min, Vector2 Max, float PauseMin, float PauseMax, float MoveScale,
+    (string Kind, Vector3 Feet)[] Spawns);

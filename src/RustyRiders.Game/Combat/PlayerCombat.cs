@@ -7,6 +7,7 @@ using RustyRiders.Game.Held;
 using RustyRiders.Game.Items;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
+using RustyRiders.Game.Range;
 
 namespace RustyRiders.Game.Combat;
 
@@ -87,6 +88,15 @@ internal sealed class PlayerCombat : IDisposable
         weapon = definition.Items.Item(definition.Kit.Hand)!;
         loaded.Clear();
         notice = "";
+    }
+
+    /// <summary>Equips every authored weapon and refills health, ammunition, charge and magazines (combat range armory).</summary>
+    internal void EquipAllAndRefill()
+    {
+        inventory.EquipAllWeapons();
+        foreach (TrackDefinition track in mechanics.Tracks)
+            vitals.Stats.Track(track.Id).Restore(vitals.Stats.Track(track.Id).MaximumValue);
+        loaded.Clear();
     }
 
     /// <summary>Whether the weapon in hand takes both hands: the off hand holds it too (otherwise it holds nothing).</summary>
@@ -287,6 +297,12 @@ internal sealed class PlayerCombat : IDisposable
             bool now = landedNow || Swept(impact);
             if (impact.Action.Delivery.Kind != DeliveryKind.Self) Burst(impact.End);
             if (impact.User == actor && now && Felt(impact) is { } kind) held.Feel(HeldView.MainHand, kind);
+            if (impact.Target is PhysicsProp prop)
+            {
+                string propNotice = prop.ApplyImpact(impact, impact.Direction ?? user.Aim);
+                if (impact.User == actor) Notice(propNotice);
+                continue;
+            }
             if (impact.User != actor || (!now && impact.Target is null && !impact.Surface)) continue;
             string name = impact.Target is INamed named ? named.Name : "";
             CombatMessages text = definition.Text;

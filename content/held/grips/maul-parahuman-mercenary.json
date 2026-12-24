@@ -1,0 +1,117 @@
+{
+  "schema": "rusty-riders.solved-grip/1",
+  "source": "studio motion grip --rig-glb (axe)",
+  "fit": {
+    "score": 82,
+    "touchingCount": 4,
+    "maxPenetrationMm": 0.1,
+    "missedFingers": [
+      "pinky"
+    ],
+    "repairsTried": 3,
+    "palmGapMm": 0.8
+  },
+  "handMetrics": {
+    "palmWidthMm": 72.1,
+    "palmLengthMm": 112.6,
+    "palmHollowOffsetMm": 10.7
+  },
+  "object": {
+    "in_canonical": {
+      "position": [
+        -0.00139,
+        0.07703,
+        -0.02344
+      ],
+      "rotation": [
+        -0.69791,
+        -0.10757,
+        -0.69888,
+        0.11366
+      ]
+    }
+  },
+  "shape": {
+    "fingers": [
+      [
+        21.8,
+        11.3,
+        -41.1
+      ],
+      [
+        22.8,
+        16.2,
+        -26.7
+      ],
+      [
+        23.9,
+        21.0,
+        -34.2
+      ],
+      [
+        44.3,
+        52.2,
+        2.7
+      ]
+    ],
+    "thumb": [
+      [
+        48.0,
+        30.0
+      ],
+      [
+        -39.4,
+        43.7
+      ],
+      [
+        5.4,
+        10.0
+      ]
+    ]
+  },
+  "knuckles": {
+    "fingers": [
+      [
+        73.8,
+        69.3,
+        -11.1
+      ],
+      [
+        74.8,
+        74.2,
+        3.3
+      ],
+      [
+        75.9,
+        79.0,
+        -4.2
+      ],
+      [
+        96.3,
+        109.2,
+        32.7
+      ]
+    ],
+    "thumb": [
+      [
+        58.0,
+        51.0
+      ],
+      [
+        -13.4,
+        -28.3
+      ],
+      [
+        -17.6,
+        -65.0
+      ]
+    ]
+  },
+  "nudges": [
+    {
+      "along": 14.0,
+      "depth": 4.0,
+      "curl": "10,12,15"
+    }
+  ]
+}

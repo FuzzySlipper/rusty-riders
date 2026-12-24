@@ -1,6 +1,8 @@
 using Rusty.Engine;
 using RustyRiders.Game.Gallery;
+using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
+using RustyRiders.Game.Range;
 
 namespace RustyRiders.Game.Levels;
 
@@ -40,7 +42,12 @@ internal sealed class Scenes : IDisposable
     internal LevelSettings Settings { get; private set; }
     internal int Seed { get; private set; }
     internal bool ShowingLevel => Current is LevelScene;
+    internal bool ShowingRange => Current is RangeScene;
+    internal bool ShowingGallery => Current is GalleryScene;
+    internal bool CombatActive => Current is LevelScene or RangeScene;
+    internal string SceneId => Current switch { RangeScene => "range", GalleryScene => "gallery", _ => "level" };
     internal LevelScene? Level => Current as LevelScene;
+    internal RangeScene? Range => Current as RangeScene;
     /// <summary>Whether a level is being built in the background; the current scene stays until it is drawn.</summary>
     internal bool Building => pending is not null;
     /// <summary>What the last background build cost, or why it failed (developer readout).</summary>
@@ -101,15 +108,35 @@ internal sealed class Scenes : IDisposable
     /// <summary>Switches between the current level and the gallery, at once.</summary>
     internal void ToggleGallery()
     {
-        if (ShowingLevel)
-        {
-            Cancel();
-            Show(new GalleryScene(engine, GalleryDefinition.Load(engine)));
-        }
-        else
-        {
-            SwitchNow(Settings, Seed);
-        }
+        if (ShowingGallery) SwitchNow(Settings, Seed);
+        else EnterGallery();
+    }
+
+    /// <summary>Enters the converted-art gallery at once.</summary>
+    internal void EnterGallery()
+    {
+        Cancel();
+        Show(new GalleryScene(engine, GalleryDefinition.Load(engine)));
+    }
+
+    /// <summary>Switches between the combat test range and the current level, at once.</summary>
+    internal void ToggleRange(MechanicsDefinition mechanics)
+    {
+        if (ShowingRange) SwitchNow(Settings, Seed);
+        else EnterRange(mechanics);
+    }
+
+    /// <summary>Enters the combat test range at once.</summary>
+    internal void EnterRange(MechanicsDefinition mechanics)
+    {
+        Cancel();
+        Show(new RangeScene(engine, RangeDefinition.Load(engine), mechanics));
+    }
+
+    /// <summary>Leaves the combat test range (or gallery) back to the current level, at once.</summary>
+    internal void ReturnToLevel()
+    {
+        if (!ShowingLevel) SwitchNow(Settings, Seed);
     }
 
     public void Dispose()
@@ -145,7 +172,7 @@ internal sealed class Scenes : IDisposable
         Current.Dispose();
         Current = next;
         (next as LevelScene)?.Show();
-        atmosphere.Apply((next as LevelScene)?.Atmosphere ?? rules.Atmosphere);
+        atmosphere.Apply((next as LevelScene)?.Atmosphere ?? (next as RangeScene)?.Atmosphere ?? rules.Atmosphere);
         // A level's build leaves its builders' arrays behind, up to a gigabyte for a large stone kit, which the collector
         // could keep committed long into play; it is collected here, inside the switch, while little else lives.
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);

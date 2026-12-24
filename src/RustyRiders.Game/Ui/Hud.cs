@@ -1,12 +1,16 @@
 using Rusty.Engine;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Content;
+using RustyRiders.Game.Held;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
 using RustyRiders.Game.Run;
 using RustyRiders.Game.Time;
 
 namespace RustyRiders.Game.Ui;
+
+/// <summary>Menu presentation facts owned by the product: whether the menu is open, whether a session is active, which scene is loaded and whether the host supports Quit.</summary>
+internal readonly record struct MenuFacts(bool Open, bool Resumable, string SceneId, bool CanQuit);
 
 /// <summary>
 /// The DOM companion's facts, one projection per update: the scene's status, the walker's place, the world's time,
@@ -17,7 +21,7 @@ internal static class Hud
 {
     private const int ProblemsShown = 4;
 
-    internal static UiValue Create(IWalkScene scene, Walker walker, TimeFlow time, Play play, Expedition run, UiFonts fonts)
+    internal static UiValue Create(IWalkScene scene, Walker walker, TimeFlow time, Play play, Expedition run, UiFonts fonts, MenuFacts menu)
     {
         UiValueWriter w = new();
         string problems = scene.Problems.Count == 0 ? ""
@@ -46,7 +50,7 @@ internal static class Hud
             w.Text("action", action),
             w.Number("actionProgress", play.Combat.Acting?.Progress ?? 0),
             w.Text("notice", notice),
-            w.Text("prompt", play.Pickups.Prompt(walker.Feet)),
+            w.Text("prompt", play.Prompt(walker.Feet, walker.EyePosition, walker.Forward)),
             w.Text("chase", chase),
             w.Text("hostiles", hostiles),
             w.Text("depth", depth),
@@ -58,6 +62,13 @@ internal static class Hud
             w.Text("summary", run.Summary),
             InventoryFacts.Write(w, play.Inventory, play.Combat),
             SheetFacts.Write(w, vitals.Stats),
+            w.Object("menu",
+                w.Flag("open", menu.Open),
+                w.Flag("resumable", menu.Resumable),
+                w.Text("scene", menu.SceneId),
+                w.Text("armRig", play.Combat.View.Rig),
+                w.Array("armRigs", ArmRigs.Ids.Select(id => w.Text("", id)).ToArray()),
+                w.Flag("canQuit", menu.CanQuit)),
         ];
         return w.Finish([.. fields]);
     }

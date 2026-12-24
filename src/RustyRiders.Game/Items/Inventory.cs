@@ -52,6 +52,13 @@ internal sealed class Inventory
         stats.SetEquipmentSources(Sources());
     }
 
+    /// <summary>Adds every authored weapon into the carried bar (for the combat test range armory).</summary>
+    internal void EquipAllWeapons()
+    {
+        foreach (ItemDefinition item in items.Items)
+            if (item.Kind == ItemKind.Weapon && !weapons.Contains(item)) weapons.Add(item);
+    }
+
     /// <summary>
     /// Takes <paramref name="count"/> of an item. Returns false, taking nothing, when it needs a slot and none is free
     /// (a weapon already carried is not taken twice).

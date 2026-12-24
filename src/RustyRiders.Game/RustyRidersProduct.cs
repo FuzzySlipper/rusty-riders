@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Rusty.Engine;
 using Rusty.Engine.Debugging;
 using Rusty.Engine.Input;
@@ -30,6 +31,8 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private double sampleTime;
     private bool started;
     private bool paused;
+    private bool inMenu = true;
+    private bool hasPlayed;
     private bool disposed;
     private bool jumpPending;
 
@@ -66,6 +69,18 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         ReloadHeld(update.ContentChanges);
         time.Observe(update.Facts);
         if (scenes.Advance()) EnterScene(); // a level built in the background is drawn: play moves into it
+        bool wasInMenu = inMenu;
+        HandleMenuIntents(update.Input);
+        if (inMenu || wasInMenu)
+        {
+            walker.Input.Physical.Clear();
+            jumpPending = false;
+            play.HandleIntents(update.Input);
+            sampleTime = time.WorldSeconds;
+            time.Hold();
+            Publish();
+            return ProductUpdateResult.None;
+        }
         float delta = (float)update.Facts.FixedDeltaSeconds;
         // Look and controls in host time, so they stay live while the world holds; the body per admitted step.
         FpsInputFrame frame = walker.ReadInput(update.Input, (float)update.Facts.HostElapsedSeconds);
@@ -81,7 +96,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         if (physical.Pressed(KeyboardControl.KeyF)) walker.ToggleFlight();
         jumpPending |= frame.JumpPressed;
         if (frame.Movement != System.Numerics.Vector2.Zero) run.Dismiss();
-        float actionSeconds = play.Act(physical, scenes.ShowingLevel);
+        float actionSeconds = play.Act(physical, scenes.CombatActive);
         bool fell = false;
         for (uint step = 0; step < update.Facts.AdmittedStepCount && !fell; step++)
         {
@@ -135,15 +150,16 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
 
     public void Shutdown() => Dispose();
 
-    /// <summary>Inventory claims made while a screen holds the game paused apply at once, and the facts follow.</summary>
+    /// <summary>Inventory and menu claims made while a screen holds the game paused apply at once, and the facts follow.</summary>
     public void HandlePausedIntents(ReadOnlySpan<ProductInputEvent> intents)
     {
-        if (!disposed && play.HandleIntents(intents)) Publish();
+        if (!disposed && (HandleMenuIntents(intents) | play.HandleIntents(intents))) Publish();
     }
 
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar)
     {
-        registrar.Register(new LevelDebugCommands(() => scenes.Current, walker, EnterLevel, RebuildAs, () => (scenes.Building, scenes.LastBuild), scenes.Travel));
+        registrar.Register(new LevelDebugCommands(() => scenes.Current, walker, EnterLevel, RebuildAs, () => (scenes.Building, scenes.LastBuild), scenes.Travel,
+            EnterRange, ExitRange, () => play.RespawnRangeTargets(), () => play.ResetRangeProps()));
         registrar.Register(new PlayerDebugCommands(play.Vitals, walker, Publish));
         registrar.Register(new CombatDebugCommands(play.Combat, walker));
         registrar.Register(new EnemyDebugCommands(play.Enemies, walker));
@@ -179,8 +195,8 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     }
 
     /// <summary>
-    /// G toggles the gallery at once (true: play takes up the new scene); in a level N takes the next seed, B the next
-    /// build and V the next floor texture, built in the background.
+    /// G toggles the gallery and K toggles the combat test range at once (true: play takes up the new scene); in a level
+    /// N takes the next seed, B the next build and V the next floor texture, built in the background.
     /// </summary>
     private bool DeveloperKeys(PhysicalInputState physical)
     {
@@ -189,11 +205,36 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             scenes.ToggleGallery();
             return true;
         }
+        if (physical.Pressed(KeyboardControl.KeyK))
+        {
+            scenes.ToggleRange(play.Mechanics);
+            return true;
+        }
         if (!scenes.ShowingLevel) return false;
         if (physical.Pressed(KeyboardControl.KeyN)) scenes.NextSeed();
         else if (physical.Pressed(KeyboardControl.KeyB)) scenes.NextBuild();
         else if (physical.Pressed(KeyboardControl.KeyV)) scenes.NextFloorTexture();
         return false;
+    }
+
+    private string EnterRange()
+    {
+        scenes.EnterRange(play.Mechanics);
+        EnterScene();
+        inMenu = false;
+        hasPlayed = true;
+        Publish();
+        return scenes.Current.Status;
+    }
+
+    private string ExitRange()
+    {
+        scenes.ReturnToLevel();
+        EnterScene();
+        inMenu = false;
+        hasPlayed = true;
+        Publish();
+        return scenes.Current.Status;
     }
 
     /// <summary>Builds and enters a level (developer override); returns why it could not, or null.</summary>
@@ -208,8 +249,108 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             return error.Message;
         }
         EnterScene();
+        inMenu = false;
+        hasPlayed = true;
         Publish();
         return null;
+    }
+
+    /// <summary>
+    /// Main and pause menu claims (intent <c>riders.menu</c>, contract <c>riders.menu.v1</c>): start or resume play,
+    /// restart the run, enter debug scenes (Combat Range, Art Gallery), switch the active arm rig, open the menu, or quit.
+    /// </summary>
+    private bool HandleMenuIntents(ReadOnlySpan<ProductInputEvent> intents)
+    {
+        bool changed = false;
+        foreach (ProductInputEvent input in intents)
+        {
+            if (input.Kind is not (InputEventKind.DirectProductPayload or InputEventKind.MappedProductPayload)
+                || !input.Intent.Span.SequenceEqual("riders.menu"u8) || !input.PayloadContract.Span.SequenceEqual("riders.menu.v1"u8)) continue;
+            try
+            {
+                using JsonDocument payload = JsonDocument.Parse(input.PayloadData);
+                JsonElement root = payload.RootElement;
+                if (!root.TryGetProperty("action", out JsonElement action)) continue;
+                switch (action.GetString())
+                {
+                    case "play":
+                        if (!scenes.ShowingLevel)
+                        {
+                            scenes.ReturnToLevel();
+                            EnterScene();
+                        }
+                        inMenu = false;
+                        hasPlayed = true;
+                        walker.Input.Physical.Clear();
+                        changed = true;
+                        break;
+                    case "resume":
+                        inMenu = false;
+                        hasPlayed = true;
+                        walker.Input.Physical.Clear();
+                        changed = true;
+                        break;
+                    case "restart":
+                        if (!scenes.ShowingLevel)
+                        {
+                            scenes.ReturnToLevel();
+                            EnterScene();
+                        }
+                        play.ResetPlayer();
+                        walker.Reset();
+                        jumpPending = false;
+                        time.Hold();
+                        inMenu = false;
+                        hasPlayed = true;
+                        walker.Input.Physical.Clear();
+                        changed = true;
+                        break;
+                    case "range":
+                        if (!scenes.ShowingRange)
+                        {
+                            scenes.EnterRange(play.Mechanics);
+                            EnterScene();
+                        }
+                        inMenu = false;
+                        hasPlayed = true;
+                        walker.Input.Physical.Clear();
+                        changed = true;
+                        break;
+                    case "gallery":
+                        if (!scenes.ShowingGallery)
+                        {
+                            scenes.EnterGallery();
+                            EnterScene();
+                        }
+                        inMenu = false;
+                        hasPlayed = true;
+                        walker.Input.Physical.Clear();
+                        changed = true;
+                        break;
+                    case "armRig" when root.TryGetProperty("rig", out JsonElement rig) && rig.GetString() is { } rigId:
+                        play.Combat.View.ShowRig(rigId);
+                        changed = true;
+                        break;
+                    case "openMenu":
+                        inMenu = true;
+                        walker.Input.Physical.Clear();
+                        jumpPending = false;
+                        time.Hold();
+                        changed = true;
+                        break;
+                    case "quit":
+                        if (engine.Host.Read().ExitAvailable)
+                            engine.Host.RequestExit(new HostExitRequest(0));
+                        changed = true;
+                        break;
+                }
+            }
+            catch (JsonException)
+            {
+                // A malformed claim changes nothing.
+            }
+        }
+        return changed;
     }
 
     /// <summary>Rebuilds the current level as another build (developer override); returns why it could not, or null.</summary>
@@ -252,6 +393,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         play.Enemies.Animate(); // animation instances bind to bodies in the published snapshot
         play.Combat.Animate(); // held motion tweens play over looks in the published snapshot
         walker.Publish(sampleTime);
-        engine.Ui.PublishProjection(new UiProjection(hud, Hud.Create(scenes.Current, walker, time, play, run, fonts)));
+        engine.Ui.PublishProjection(new UiProjection(hud, Hud.Create(scenes.Current, walker, time, play, run, fonts,
+            new MenuFacts(inMenu, hasPlayed, scenes.SceneId, engine.Host.Read().ExitAvailable))));
     }
 }

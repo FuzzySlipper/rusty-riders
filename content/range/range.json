@@ -1,0 +1,215 @@
+{
+  "artRoot": "art",
+  "arena": {
+    "width": 28,
+    "depth": 36,
+    "wallHeight": 5,
+    "floorColor": [0.38, 0.37, 0.35],
+    "wallColor": [0.28, 0.27, 0.26],
+    "trimColor": [0.48, 0.44, 0.38],
+    "laneColor": [0.52, 0.48, 0.42],
+    "backgroundColor": [0.52, 0.62, 0.74]
+  },
+  "spawn": [0, 0, 12],
+  "spawnYawDegrees": 0,
+  "atmosphere": {
+    "hemisphere": {
+      "skyColor": [0.9, 0.92, 0.96],
+      "groundColor": [0.38, 0.36, 0.34],
+      "intensity": 1.0
+    },
+    "key": {
+      "color": [1.0, 0.97, 0.92],
+      "intensity": 1.4,
+      "direction": [-0.35, -0.85, -0.4]
+    },
+    "toneMapping": {
+      "operator": "Neutral",
+      "exposure": 1.0
+    },
+    "ambientOcclusion": {
+      "strength": 0.6,
+      "radius": 0.75
+    }
+  },
+  "buttonReach": 3.2,
+  "buttons": [
+    {
+      "id": "respawn-enemies",
+      "action": "RespawnEnemies",
+      "position": [-2.2, 0, 8.2],
+      "color": [0.88, 0.24, 0.22],
+      "prompt": "E · Respawn targets",
+      "notice": "Respawned {count} wandering targets."
+    },
+    {
+      "id": "reset-props",
+      "action": "ResetProps",
+      "position": [0.0, 0, 8.2],
+      "color": [0.92, 0.68, 0.2],
+      "prompt": "E · Reset physics clutter",
+      "notice": "Reset {count} physics props."
+    },
+    {
+      "id": "armory",
+      "action": "Armory",
+      "position": [2.2, 0, 8.2],
+      "color": [0.24, 0.76, 0.88],
+      "prompt": "E · Equip all weapons & refill",
+      "notice": "Equipped full armory and refilled vitals."
+    }
+  ],
+  "targets": {
+    "wanderMin": [-11.5, -15.5],
+    "wanderMax": [11.5, 4.0],
+    "pauseMinSeconds": 0.8,
+    "pauseMaxSeconds": 2.4,
+    "moveScale": 0.55,
+    "spawns": [
+      { "kind": "ripper", "position": [-5.5, 0, -2.5] },
+      { "kind": "ripper", "position": [0.0, 0, -5.5] },
+      { "kind": "gunner", "position": [5.5, 0, -3.5] },
+      { "kind": "gunner", "position": [-3.0, 0, -10.0] },
+      { "kind": "brute", "position": [2.5, 0, -10.5] }
+    ]
+  },
+  "physics": {
+    "gravity": -14.0,
+    "meleeImpulse": 16.0,
+    "hitscanImpulse": 12.0,
+    "projectileImpulse": 11.0,
+    "areaImpulse": 22.0,
+    "damageImpulseScale": 0.4,
+    "upwardLift": 0.34,
+    "kinds": [
+      {
+        "id": "vase-short",
+        "name": "Clay vase",
+        "glb": "parts/Art/Models/CombatEnvironment/Props/simpleVaseShort/vase-7b360e0c.glb",
+        "size": [0.48, 0.52, 0.48],
+        "rotation": [-90, 0, 0],
+        "mass": 4.5,
+        "friction": 0.55,
+        "restitution": 0.28,
+        "linearDamping": 0.25,
+        "angularDamping": 0.35,
+        "fallbackColor": [0.68, 0.44, 0.3]
+      },
+      {
+        "id": "vase-tall",
+        "name": "Tall amphora",
+        "glb": "parts/Art/Models/CombatEnvironment/Props/simpleVaseTall/Cylinder02-6495953e.glb",
+        "size": [0.46, 0.92, 0.46],
+        "rotation": [-90, 0, 0],
+        "mass": 6.5,
+        "friction": 0.55,
+        "restitution": 0.24,
+        "linearDamping": 0.25,
+        "angularDamping": 0.35,
+        "fallbackColor": [0.62, 0.42, 0.32]
+      },
+      {
+        "id": "pirate-chest",
+        "name": "Banded chest",
+        "glb": "parts/Art/Models/Environment/Container/PiratesChest_A1/PiratesChest_A1-96b9f729.glb",
+        "size": [0.95, 0.56, 0.74],
+        "rotation": [-90, 0, 0],
+        "mass": 16.0,
+        "friction": 0.65,
+        "restitution": 0.14,
+        "linearDamping": 0.35,
+        "angularDamping": 0.45,
+        "fallbackColor": [0.48, 0.32, 0.2]
+      },
+      {
+        "id": "coffin",
+        "name": "Wooden coffin",
+        "glb": "parts/Art/Models/CombatEnvironment/Props/coffin_split/coffin-da60a457.glb",
+        "size": [1.85, 0.36, 0.72],
+        "rotation": [-90, 0, 0],
+        "mass": 20.0,
+        "friction": 0.65,
+        "restitution": 0.1,
+        "linearDamping": 0.35,
+        "angularDamping": 0.45,
+        "fallbackColor": [0.38, 0.26, 0.18]
+      },
+      {
+        "id": "coffin-lid",
+        "name": "Coffin lid",
+        "glb": "parts/Art/Models/CombatEnvironment/Props/coffin_split/cap-19143454.glb",
+        "size": [1.84, 0.22, 0.72],
+        "rotation": [-90, 0, 0],
+        "mass": 6.0,
+        "friction": 0.55,
+        "restitution": 0.18,
+        "linearDamping": 0.25,
+        "angularDamping": 0.35,
+        "fallbackColor": [0.44, 0.3, 0.2]
+      },
+      {
+        "id": "stone-block",
+        "name": "Stone block",
+        "glb": "parts/Art/Models/GridMaps/StoneRoadMap/Model/blocksmall01/mdl_LOD0-d33e97f3.glb",
+        "size": [0.92, 0.48, 0.48],
+        "rotation": [0, 0, 0],
+        "mass": 24.0,
+        "friction": 0.72,
+        "restitution": 0.08,
+        "linearDamping": 0.35,
+        "angularDamping": 0.45,
+        "fallbackColor": [0.5, 0.49, 0.46]
+      },
+      {
+        "id": "plank",
+        "name": "Loose plank",
+        "glb": "parts/Art/Models/CombatEnvironment/Props/coffin_split/board_2-5a303105.glb",
+        "size": [0.16, 0.14, 1.2],
+        "rotation": [-90, 0, 0],
+        "mass": 5.0,
+        "friction": 0.55,
+        "restitution": 0.22,
+        "linearDamping": 0.2,
+        "angularDamping": 0.3,
+        "fallbackColor": [0.52, 0.36, 0.22]
+      }
+    ],
+    "placements": [
+      { "kind": "vase-short", "position": [-7.0, 0.0, 4.6], "yawDegrees": 0 },
+      { "kind": "vase-short", "position": [-6.4, 0.0, 4.6], "yawDegrees": 35 },
+      { "kind": "vase-short", "position": [-5.8, 0.0, 4.6], "yawDegrees": 70 },
+      { "kind": "vase-short", "position": [-6.7, 0.54, 4.6], "yawDegrees": 15 },
+      { "kind": "vase-short", "position": [-6.1, 0.54, 4.6], "yawDegrees": 50 },
+      { "kind": "vase-short", "position": [-6.4, 1.08, 4.6], "yawDegrees": 20 },
+
+      { "kind": "vase-tall", "position": [-4.4, 0.0, 5.2], "yawDegrees": 0 },
+      { "kind": "vase-tall", "position": [-3.7, 0.0, 5.0], "yawDegrees": 45 },
+
+      { "kind": "pirate-chest", "position": [5.2, 0.0, 5.0], "yawDegrees": -20 },
+      { "kind": "pirate-chest", "position": [6.4, 0.0, 5.2], "yawDegrees": 15 },
+      { "kind": "vase-short", "position": [5.2, 0.58, 5.0], "yawDegrees": 10 },
+      { "kind": "vase-tall", "position": [6.4, 0.58, 5.2], "yawDegrees": 60 },
+
+      { "kind": "coffin", "position": [8.6, 0.0, 3.2], "yawDegrees": -35 },
+      { "kind": "coffin-lid", "position": [8.6, 0.38, 3.2], "yawDegrees": -35 },
+      { "kind": "plank", "position": [7.2, 0.0, 3.6], "yawDegrees": 25 },
+      { "kind": "plank", "position": [7.5, 0.0, 3.1], "yawDegrees": -10 },
+
+      { "kind": "stone-block", "position": [-8.8, 0.0, 1.8], "yawDegrees": 10 },
+      { "kind": "stone-block", "position": [-7.7, 0.0, 1.8], "yawDegrees": 5 },
+      { "kind": "stone-block", "position": [-8.25, 0.5, 1.8], "yawDegrees": -8 },
+      { "kind": "vase-tall", "position": [-8.25, 1.0, 1.8], "yawDegrees": 0 },
+
+      { "kind": "pirate-chest", "position": [0.0, 0.0, 4.0], "yawDegrees": 0 },
+      { "kind": "vase-short", "position": [-0.35, 0.58, 4.0], "yawDegrees": 20 },
+      { "kind": "vase-short", "position": [0.35, 0.58, 4.0], "yawDegrees": 80 }
+    ]
+  },
+  "messages": {
+    "status": "Combat Range · {targets} targets · {props} physics props",
+    "targetBay": "Target gallery",
+    "clutterBay": "Physics clutter bay",
+    "consoleDeck": "Range controls",
+    "struckProp": "Struck {prop}"
+  }
+}
