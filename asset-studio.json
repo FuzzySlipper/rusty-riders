@@ -132,6 +132,16 @@
         "command": ["python3", "authoring/studio/server.py", "--port", "{port}"],
         "healthPath": "/health"
       }
+    },
+    {
+      "id": "web-play",
+      "label": "Play in Browser",
+      "tabLabel": "Play",
+      "icon": "🌐",
+      "preset": "rusty-web",
+      "pinToTopBar": true,
+      "slots": ["tab"],
+      "config": {}
     }
   ]
 }
