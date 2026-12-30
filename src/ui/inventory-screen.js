@@ -61,5 +61,5 @@ export function mountInventoryScreen(document, intents) {
     }));
   }
 
-  return { name: 'inventory', element, draw, enter() { element.querySelector('button')?.focus(); }, leave() {} };
+  return { name: 'inventory', element, draw, enter() {}, leave() {} };
 }
