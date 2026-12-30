@@ -7,23 +7,26 @@ using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
 using RustyWorlds.Actors;
 using RustyWorlds.Between;
+using RustyWorlds.Noticing;
 using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Enemies;
 
 /// <summary>
-/// A level's enemies and its chase: residents wait at the resident spots until they see or hear the player (or are
-/// hurt), searching last-seen spots if line of sight breaks; after the chase timer, waves come through the entry portal,
-/// larger and more often each time, and always know where the player is. Navigation, body separation, pursuit and melee
-/// turn-taking run through <see cref="RustyWorlds.Walking"/> while attacks, lunges, shots, pressure and hit reactions
-/// execute through the shared per-scene <see cref="CombatStrikes"/>. Everything advances only on admitted world seconds.
+/// A level's enemies and its chase: residents perceive the player through <see cref="EnemyNoticing"/>
+/// (<see cref="RustyWorlds.Noticing.Noticing"/> + <see cref="Knowledge"/> + <see cref="Barriers"/>) and progress from
+/// unaware to uneasy (turning/investigating last-seen or heard disturbances) to knows (combat); chase waves come through
+/// the entry portal on depth curves and know where the player is immediately; passive range wanderers stay unalerted.
+/// Tactical combat choices flow through each enemy's <see cref="EnemyMind"/> (<see cref="Chooser{T}"/> + optional
+/// <see cref="Courage"/>), walking/pursuit through <see cref="RustyWorlds.Walking"/>, and attacks/lunges/pressure through
+/// <see cref="CombatStrikes"/>. Everything advances strictly on admitted world seconds.
 /// </summary>
 internal sealed class EnemyDirector : IDisposable
 {
     private const ulong FirstObjectId = 4_900_000; // shots; bodies are EnemyView's
     private const float FaceTurn = MathF.PI * 4f; // radians a second an enemy turns toward its heading
     private const float WaypointReached = .6f;
-    private const float SearchArrivalRadius = 1.6f; // how close a ranged searcher gets to LastSeen before looking further
+    private const float SearchArrivalRadius = 1.6f; // how close a searcher gets to LastSeen before advancing search
     private const float GroundAcceleration = 40f;
     private const float GroundBraking = 40f;
     private const float RangeCellSize = 0.75f;
@@ -33,6 +36,7 @@ internal sealed class EnemyDirector : IDisposable
     private const uint RangeVisitedCells = 16_000;
     private const int CorpsesKept = 16;
     private const float Flinch = .4f; // world seconds an enemy flinches when hurt
+    private const float FlankPaceScale = 0.65f; // prowling/circling speed share so flankers keep clean separation
 
     private readonly IEngineContext engine;
     private readonly EnemyCatalog catalog;
@@ -44,9 +48,12 @@ internal sealed class EnemyDirector : IDisposable
     private readonly List<Enemy> fallen = [];
     private readonly List<Enemy> stepSnapshot = [];
     private readonly EnemyCrowd crowd;
+    private readonly TacticContext tacticContext;
     private readonly ulong[] grids = new ulong[1];
     private LevelRoster? actors;
     private CombatStrikes? combat;
+    private EnemyNoticing? noticing;
+    private Func<PlayerSenseCue>? playerCue;
     private Action<int>? onTargetCountChanged;
     private LevelNavigation? navigation;
     private WalkGrid? rangeGrid;
@@ -70,6 +77,7 @@ internal sealed class EnemyDirector : IDisposable
         this.actions = actions;
         this.mechanics = mechanics;
         crowd = new EnemyCrowd(() => actors is { Disposed: false } ? actors.LivingEnemies : []);
+        tacticContext = new TacticContext(actions);
         CharacterControllerConfig baseline = engine.Spatial.DefaultCharacterControllerConfig();
         foreach (EnemyKind kind in catalog.Kinds)
         {
@@ -100,16 +108,25 @@ internal sealed class EnemyDirector : IDisposable
     /// <summary>Retained corpses currently projected from the active <see cref="LevelRoster"/>.</summary>
     internal IReadOnlyList<Enemy> Corpses => actors is { Disposed: false } ? actors.CorpseEnemies : [];
     internal MeleeCircle? MeleeCircle => meleeCircle;
+    internal EnemyNoticing? Perception => noticing;
+    internal Noticing? Noticing => noticing?.Noticing;
+    internal Knowledge? Knowledge => noticing?.Knowledge;
     internal int AliveCount => actors is { Disposed: false } ? actors.LivingEnemies.Count : 0;
     internal bool Active => session is not null;
 
-    /// <summary>Binds this director to the active scene's <see cref="LevelRoster"/> and shared <see cref="CombatStrikes"/>.</summary>
-    internal void Attach(LevelRoster? levelActors, CombatStrikes? levelCombat = null, Action<int>? targetCountChanged = null)
+    /// <summary>Binds this director to the active scene's <see cref="LevelRoster"/>, <see cref="CombatStrikes"/>, and live player movement cues.</summary>
+    internal void Attach(
+        LevelRoster? levelActors,
+        CombatStrikes? levelCombat = null,
+        Action<int>? targetCountChanged = null,
+        Func<PlayerSenseCue>? playerSenseCue = null)
     {
         actors?.SetEnemyHandlers(null, null, null);
         actors = levelActors;
         combat = levelCombat;
         onTargetCountChanged = targetCountChanged;
+        playerCue = playerSenseCue;
+        tacticContext.BindCombat(levelCombat);
         actors?.SetEnemyHandlers(HandleHurt, HandleDied, HandleRemoved);
     }
 
@@ -121,7 +138,7 @@ internal sealed class EnemyDirector : IDisposable
         return taken;
     }
 
-    /// <summary>A level begins: its residents take their spots and the chase timer starts, by the run's depth.</summary>
+    /// <summary>A level begins: its residents take their spots, <see cref="EnemyNoticing"/> starts, and the chase timer begins by run depth.</summary>
     internal void Enter(LevelScene level, int runDepth, int seed)
     {
         Clear();
@@ -137,6 +154,7 @@ internal sealed class EnemyDirector : IDisposable
         waveLeft = 0;
         ConfigureWalking(level.Session, level.Navigation.Grid, level.Navigation.Tuning.AgentRadius,
             level.Navigation.Tuning.AgentHeight, level.Navigation.QueryVisitedCells, withPursuit: true);
+        noticing = new EnemyNoticing(RequireRoster(), catalog.Chase.EffectiveNoticing, level.Navigation, level.NoticingLights);
         foreach (Vector3 spot in level.Points.Residents)
             for (int i = 0; i < catalog.Chase.ResidentsPerSpot; i++)
                 Spawn(ChaseTuning.Pick(catalog.Chase.ResidentKinds, random), spot, EnemyRole.Resident);
@@ -144,7 +162,7 @@ internal sealed class EnemyDirector : IDisposable
     }
 
     /// <summary>A combat test range begins: passive wandering targets spawn without a chase timer or attacks.</summary>
-    internal void EnterRange(SpatialSession rangeSession, WanderArea area, int seed)
+    internal void EnterRange(SpatialSession rangeSession, WanderArea area, int seed, LightDescriptor[]? lights = null)
     {
         Clear();
         session = rangeSession;
@@ -170,6 +188,7 @@ internal sealed class EnemyDirector : IDisposable
         rangeGrid = new WalkGrid(engine.Spatial, rangeSession, config);
         rangeGrid.Derive(new Vector3(area.Min.X - 2f, -1f, area.Min.Y - 2f), new Vector3(area.Max.X + 2f, 4f, area.Max.Y + 2f));
         ConfigureWalking(rangeSession, rangeGrid, RangeAgentRadius, RangeAgentHeight, RangeVisitedCells, withPursuit: true);
+        noticing = new EnemyNoticing(RequireRoster(), catalog.Chase.EffectiveNoticing, null, lights);
         RespawnRange();
     }
 
@@ -206,6 +225,23 @@ internal sealed class EnemyDirector : IDisposable
         return spawned;
     }
 
+    /// <summary>Propagates a player-originated combat noise (weapon fire, spell cast, blast, swing) into <see cref="Noticing"/>.</summary>
+    internal void ReportCombatNoise(ActorId by, ActionDefinition action, Vector3 at)
+    {
+        if (noticing is null || actors is null || actors.Disposed || by != actors.Player) return;
+        EnemyPerceptionTuning cfg = catalog.Chase.EffectiveNoticing;
+        float carries = action.Delivery.Kind switch
+        {
+            DeliveryKind.Hitscan => cfg.GunshotSoundCarries,
+            DeliveryKind.Area => cfg.BlastSoundCarries,
+            DeliveryKind.Projectile => cfg.SpellSoundCarries,
+            DeliveryKind.Melee => cfg.MeleeSoundCarries,
+            _ => 0f,
+        };
+        if (carries <= 0f) return;
+        noticing.EmitPlayerSound(at, carries, action.Id, CurrentPlayerCue());
+    }
+
     /// <summary>Sets the time left before the chase begins (developer overrides); 0 brings the first wave at once.</summary>
     internal void SetChase(float seconds)
     {
@@ -213,14 +249,15 @@ internal sealed class EnemyDirector : IDisposable
         if (seconds <= 0) waveLeft = 0;
     }
 
-    /// <summary>One line per enemy: kind, role, awareness, pursuit state, melee turn, health and place relative to a point.</summary>
+    /// <summary>One line per enemy: kind, role, awareness, heart, pursuit state, melee turn, health, place, and plain-text <see cref="Chooser{T}"/> decision reason.</summary>
     internal IEnumerable<string> Describe(Vector3 from) => Roster.Select(e => FormattableString.Invariant(
-        $"{e.Entity} {e.Kind.Id} {e.Role}{(e.Aware ? " aware" : "")}{(e.Pursuit.State != PursuitState.Idle ? " " + e.Pursuit.State : "")}{(e.MeleeTurn is MeleeTurnKind.Slot or MeleeTurnKind.Wait ? " [" + e.MeleeTurn + "]" : "")} health {e.Health} at {e.Feet.X:0.0},{e.Feet.Z:0.0} ({Vector3.Distance(e.Feet, from):0.0} m){(e.Doing.Is != DoingIs.Free ? " " + e.Doing.Is : "")}{(e.Waypoint is { } w ? $" → {w.X:0.0},{w.Z:0.0} ({e.Route})" : "")}"));
+        $"{e.Entity} {e.Kind.Id} {e.Role}{DescribeAwareness(e)}{(e.Mind.Heart != Heart.Steady ? " heart:" + e.Mind.Heart : "")}{(e.Pursuit.State != PursuitState.Idle ? " " + e.Pursuit.State : "")}{(e.MeleeTurn is MeleeTurnKind.Slot or MeleeTurnKind.Wait ? " [" + e.MeleeTurn + "]" : "")} health {e.Health} at {e.Feet.X:0.0},{e.Feet.Z:0.0} ({Vector3.Distance(e.Feet, from):0.0} m){(e.Doing.Is != DoingIs.Free ? " " + e.Doing.Is : "")}{(e.Mind.Chosen is { } choice ? $" [{choice.Name}: {e.Mind.DecisionReason}]" : "")}{(e.Waypoint is { } w ? $" → {w.X:0.0},{w.Z:0.0} ({e.Route})" : "")}"));
 
     /// <summary>No level (the gallery): no enemies and no chase.</summary>
     internal void Leave()
     {
         Clear();
+        noticing = null;
         navigation = null;
         rangeGrid = null;
         ways = null;
@@ -231,8 +268,8 @@ internal sealed class EnemyDirector : IDisposable
     }
 
     /// <summary>
-    /// Standalone step used by focused walking/enemy tests: runs decisions, advances the shared <see cref="CombatStrikes"/>,
-    /// steps enemy capsules with pushes, and reconciles vitals/effects.
+    /// Standalone step used by focused walking/enemy tests: advances perception &amp; tactical decisions,
+    /// steps <see cref="CombatStrikes"/>, steps enemy capsules with pushes, and reconciles vitals/effects.
     /// </summary>
     internal void Step(float seconds, bool advanceEffects = true)
     {
@@ -254,8 +291,9 @@ internal sealed class EnemyDirector : IDisposable
     }
 
     /// <summary>
-    /// Phase 1 of a world step (before <see cref="CombatStrikes.Step"/>): escalates the chase, senses the player,
-    /// updates pursuit/walking goals, and begins due enemy attacks through <see cref="CombatStrikes"/>.
+    /// Phase 1 of a world step (before <see cref="CombatStrikes.Step"/>): escalates the chase, steps
+    /// <see cref="EnemyNoticing"/>, runs each hostile enemy's <see cref="EnemyMind"/> (<see cref="Chooser{T}"/> and
+    /// optional <see cref="Courage"/>), updates pursuit/walking goals, and begins due attacks through <see cref="CombatStrikes"/>.
     /// </summary>
     internal void StepDecisions(float seconds)
     {
@@ -271,11 +309,16 @@ internal sealed class EnemyDirector : IDisposable
             rangeGrid?.Update();
         }
 
+        noticing?.Step(seconds, CurrentPlayerCue());
+
         bool playerAlive = actors.Ledger.FateOf(actors.Player) == Fate.Alive;
         Standing playerStanding = actors.Roster.StandingOf(actors.Player);
         Vector3 playerFeet = playerStanding.Feet;
         Vector3 playerEye = playerFeet + Vector3.UnitY * (playerStanding.Body.Height * 0.9f);
         float playerRadius = MathF.Max(0.1f, playerStanding.Body.Radius);
+        float playerHealthRatio = PlayerHealthRatio();
+        bool playerGuarding = actors.PlayerDoing.Guard is { IsUp: true };
+        bool playerAttacking = actors.PlayerDoing.Is is DoingIs.Warning or DoingIs.Committed;
         crowd.SetPlayer(playerAlive ? new Walker(actors.Player.Value, playerFeet, 0f, playerStanding.Body) : null);
 
         EnemyWalkingTuning walking = catalog.Chase.EffectiveWalking;
@@ -299,8 +342,21 @@ internal sealed class EnemyDirector : IDisposable
 
             float distance = PlanarDistance(enemy.Feet, playerFeet);
             bool sees = playerAlive && !actors.Barriers.Stops(Reaching.Look, enemy.Eye, playerEye);
-            bool noticed = Sense(enemy, playerAlive, playerFeet, distance, sees);
-            DecideHostile(enemy, playerAlive, playerFeet, playerRadius, distance, sees, noticed, seconds, walking, search);
+
+            if (enemy.Role == EnemyRole.Resident && enemy.Awareness != Awareness.Knows && enemy.Mind.Heart != Heart.Broken)
+            {
+                DecideUnalertOrUneasyResident(enemy, playerAlive, playerRadius, distance, sees, seconds, walking, search);
+                continue;
+            }
+
+            if (playerAlive) combat?.MarkHostile(enemy.ActorId, actors.Player);
+            bool currentlyPerceived = playerAlive && (enemy.Role == EnemyRole.Chaser
+                || sees
+                || (noticing?.FreshCueThisStep(enemy) ?? false)
+                || enemy.Pursuit.Target is null);
+
+            DecideCombat(enemy, playerAlive, playerFeet, playerRadius, playerHealthRatio, playerGuarding, playerAttacking,
+                distance, sees, currentlyPerceived, seconds, walking, search);
         }
         stepSnapshot.Clear();
     }
@@ -401,6 +457,308 @@ internal sealed class EnemyDirector : IDisposable
         bolt.Dispose();
     }
 
+    // --- Perception & Tactical Decisions ---
+
+    // Unaware residents stand watch; uneasy residents turn toward what caught their eye during the warning window,
+    // or walk to investigate the last-seen / heard disturbance spot via Walking.Pursuit when out of sight.
+    private void DecideUnalertOrUneasyResident(Enemy enemy, bool playerAlive, float playerRadius, float distance,
+        bool sees, float seconds, EnemyWalkingTuning walking, PursuitSearch search)
+    {
+        enemy.Doing.Guard?.Release();
+        enemy.Mind.ClearRefuge();
+        bool halted = enemy.Doing.IsActing
+            || enemy.Doing.Is is DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down
+            || enemy.Stats.Effects.Stunned;
+
+        if (enemy.Awareness == Awareness.Unaware)
+        {
+            if (enemy.Pursuit.Target is not null && playerAlive && !halted)
+            {
+                StepResidentSearch(enemy, playerRadius, distance, seconds, walking, search);
+                return;
+            }
+            enemy.Pursuit = default;
+            enemy.MeleeTurn = null;
+            enemy.Waypoint = null;
+            enemy.WalkKind = WalkKind.Stay;
+            enemy.PendingWalk = Stay(enemy);
+            enemy.PendingPaceScale = enemy.Pace;
+            enemy.HasPendingWalk = true;
+            return;
+        }
+
+        // Awareness.Uneasy: if currently looking at the player during the warning beat, stop and turn toward them;
+        // if sight broke (player ducked behind a corner) or the cue was a sound, walk to investigate InvestigateAt.
+        Vector3 spot = enemy.InvestigateAt ?? enemy.Pursuit.LastSeen;
+        if (sees && enemy.CurrentlySeenInNoticing)
+        {
+            enemy.Pursuit = enemy.Pursuit with { Target = actors!.Player.Value, LastSeen = spot, Heading = Vector3.Zero, Searched = 0f };
+            if (!halted) FaceToward(enemy, Facing.Yaw(spot - enemy.Feet, enemy.Yaw), seconds);
+            enemy.MeleeTurn = null;
+            enemy.Waypoint = null;
+            enemy.WalkKind = WalkKind.Stay;
+            enemy.PendingWalk = Stay(enemy);
+            enemy.PendingPaceScale = enemy.Pace;
+            enemy.HasPendingWalk = true;
+            return;
+        }
+
+        if (enemy.InvestigateAt is Vector3 heardOrSeen
+            && (enemy.Pursuit.Target != actors!.Player.Value || PlanarDistance(enemy.Pursuit.LastSeen, heardOrSeen) > 1.0f))
+        {
+            enemy.Pursuit = enemy.Pursuit with { Target = actors!.Player.Value, LastSeen = heardOrSeen, Heading = Vector3.Zero, Searched = 0f };
+        }
+
+        if (halted || !playerAlive || enemy.Pursuit.Target is null)
+        {
+            if (!halted) FaceToward(enemy, Facing.Yaw(spot - enemy.Feet, enemy.Yaw), seconds);
+            enemy.PendingWalk = Stay(enemy);
+            enemy.PendingPaceScale = enemy.Pace;
+            enemy.HasPendingWalk = true;
+            return;
+        }
+
+        StepResidentSearch(enemy, playerRadius, distance, seconds, walking, search);
+    }
+
+    private void StepResidentSearch(Enemy enemy, float playerRadius, float distance, float seconds,
+        EnemyWalkingTuning walking, PursuitSearch search)
+    {
+        float pace = enemy.Pace * catalog.Chase.EffectiveNoticing.InvestigatePace;
+        float stride = MathF.Max(1e-3f, enemy.Kind.Speed * MathF.Max(pace, 0.01f) * seconds);
+        Gait gait = new(stride, seconds, grids, queryVisitedCells, walkStep);
+        Quarry quarry = new(actors!.Player.Value, enemy.Pursuit.LastSeen, playerRadius, Noticed: false, InSight: false, distance);
+        PursuitOrder order = new(PursuitMove.Chase, SearchArrivalRadius)
+        {
+            MayStrike = false,
+            TakesTurn = false,
+            Aside = walking.RetreatAside,
+            Search = search,
+        };
+        PursuitStep next = pursuit!.Step(EnemyCrowd.Of(enemy), ref enemy.Pursuit, quarry, order, gait);
+        enemy.Route = next.Walk.Route;
+        enemy.WalkKind = next.Walk.Kind;
+        enemy.MeleeTurn = null;
+        enemy.Waypoint = next.State is PursuitState.Idle or PursuitState.Lost ? null : next.Walk.Waypoint ?? next.Walk.Feet;
+        if (next.State == PursuitState.Search)
+            FaceToward(enemy, next.Walk.Yaw, seconds);
+        else if (enemy.InvestigateAt is Vector3 spot)
+            FaceToward(enemy, Facing.Yaw(spot - enemy.Feet, enemy.Yaw), seconds);
+        enemy.Doing.Guard?.Release();
+        enemy.PendingWalk = next.Walk;
+        enemy.PendingPaceScale = pace;
+        enemy.HasPendingWalk = true;
+    }
+
+    private void DecideCombat(Enemy enemy, bool playerAlive, Vector3 playerFeet, float playerRadius, float playerHealthRatio,
+        bool playerGuarding, bool playerAttacking, float distance, bool sees, bool currentlyPerceived, float seconds,
+        EnemyWalkingTuning walking, PursuitSearch search)
+    {
+        Doing doing = enemy.Doing;
+        bool stunned = enemy.Stats.Effects.Stunned;
+        bool acting = doing.IsActing || doing.Is is DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down || stunned;
+        bool melee = enemy.Kind.KeepAway <= 0f;
+        bool cornered = enemy.Pursuit.State == PursuitState.Blocked
+            || (enemy.Pursuit.State == PursuitState.Retreat && enemy.WalkKind == WalkKind.Stay);
+
+        tacticContext.BindActor(enemy, actors!.Player);
+        ActionDefinition primaryAction = actions.Action(enemy.Kind.Action)!;
+        bool hasPrimaryTurn = combat is null || !melee || combat.HasTurn(enemy, primaryAction, actors.Player);
+        bool canGuard = enemy.Doing.Guard is not null && actors.TryGetRider(enemy.ActorId, out RiderActor rider)
+            && rider.GuardBreath > (rider.GuardConfig?.CostPerBlow ?? 20f) * 0.5f;
+
+        TacticsSituation situation = new(
+            TargetAlive: playerAlive,
+            SeesTarget: currentlyPerceived && sees,
+            HasLineOfSight: currentlyPerceived && sees,
+            Distance: distance,
+            AttackRange: enemy.Kind.AttackRange,
+            KeepAway: enemy.Kind.KeepAway,
+            TargetHealthRatio: playerHealthRatio,
+            TargetGuarding: sees && playerGuarding,
+            TargetAttacking: sees && playerAttacking,
+            Cornered: cornered,
+            HasTurn: hasPrimaryTurn,
+            Heart: enemy.Mind.Heart,
+            BlastThreat: enemy.Mind.HasBlastThreat,
+            CanGuard: canGuard,
+            Context: tacticContext);
+
+        int nearbyAllies = enemy.Mind.CourageTuning is { } cCfg ? CountNearbyAllies(enemy, cCfg.AllyRadius) : 0;
+        bool isSafe = enemy.Mind.CourageTuning is { } safeCfg && (!sees || distance >= safeCfg.SafeDistance);
+        TacticChoice? chosen = enemy.Mind.StepHostile(seconds, in situation, enemy.WoundsRatio, nearbyAllies, isSafe);
+        EnemyTactic? tactic = chosen?.Definition;
+
+        if (tactic?.Kind == TacticKind.Guard && !acting)
+            enemy.Doing.Guard?.Press();
+        else
+            enemy.Doing.Guard?.Release();
+
+        if (tactic?.Kind == TacticKind.Flee && !enemy.ReportedFlee)
+        {
+            enemy.ReportedFlee = true;
+            NotifyAlliesOfLoss(enemy, Loss.Ran);
+        }
+        else if (tactic?.Kind != TacticKind.Flee)
+        {
+            enemy.ReportedFlee = false;
+            enemy.Mind.ClearRefuge();
+        }
+
+        PursuitMove move;
+        ActionDefinition? strikeAction = null;
+        float? reach;
+        bool mayStrike = false;
+        bool takesTurn = melee;
+        int side = 1;
+        Vector3 refuge = default;
+
+        if (tactic is null)
+        {
+            move = PursuitMove.Hold;
+            reach = enemy.Kind.AttackRange;
+            takesTurn = false;
+        }
+        else
+        {
+            switch (tactic.Kind)
+            {
+                case TacticKind.Flee:
+                    move = PursuitMove.Flee;
+                    reach = null;
+                    takesTurn = false;
+                    refuge = enemy.Mind.ResolveRefuge(enemy.Feet, playerFeet, walkStep,
+                        blocked: enemy.Pursuit.State == PursuitState.Blocked,
+                        NearestWalkable,
+                        target => CanReachWalkable(enemy.Feet, target));
+                    if (enemy.Mind.Heart != Heart.Broken)
+                    {
+                        // Cornered and chose to fight on: switch to closing/holding right away.
+                        move = melee ? PursuitMove.Chase : PursuitMove.Hold;
+                        reach = enemy.Kind.AttackRange;
+                        takesTurn = melee;
+                    }
+                    break;
+
+                case TacticKind.Attack:
+                    strikeAction = actions.Action(tactic.Action!)!;
+                    float attackReach = tactic.MaxRange > 0f ? tactic.MaxRange : enemy.Kind.AttackRange;
+                    reach = currentlyPerceived ? attackReach : MathF.Min(attackReach, SearchArrivalRadius);
+                    move = melee ? PursuitMove.Chase : PursuitMove.Hold;
+                    mayStrike = !acting && playerAlive && combat is not null
+                        && combat.Readiness(enemy.ActorId, strikeAction) == ActionRefusal.None;
+                    break;
+
+                case TacticKind.KeepAway:
+                    move = acting ? PursuitMove.Hold : PursuitMove.Retreat;
+                    reach = enemy.Kind.AttackRange;
+                    takesTurn = false;
+                    break;
+
+                case TacticKind.Flank:
+                    move = melee ? (acting ? PursuitMove.Chase : PursuitMove.Strafe) : (acting ? PursuitMove.Hold : PursuitMove.Strafe);
+                    reach = enemy.Kind.AttackRange;
+                    side = ChooseClearFlankSide(enemy, playerFeet, tactic.FlankSide != 0 ? tactic.FlankSide : enemy.Mind.FlankDirection);
+                    break;
+
+                case TacticKind.Hold or TacticKind.Guard:
+                    move = melee ? PursuitMove.Chase : PursuitMove.Hold;
+                    reach = currentlyPerceived ? enemy.Kind.AttackRange : MathF.Min(enemy.Kind.AttackRange, SearchArrivalRadius);
+                    break;
+
+                default: // TacticKind.Chase
+                    move = melee ? PursuitMove.Chase : (acting ? PursuitMove.Hold : PursuitMove.Chase);
+                    reach = currentlyPerceived ? enemy.Kind.AttackRange : MathF.Min(enemy.Kind.AttackRange, SearchArrivalRadius);
+                    break;
+            }
+        }
+
+        PursuitOrder order = new(move, reach)
+        {
+            MayStrike = mayStrike,
+            TakesTurn = takesTurn,
+            Aside = walking.RetreatAside,
+            Side = side,
+            Refuge = refuge,
+            Search = enemy.Role == EnemyRole.Resident ? search : null,
+        };
+        float pace = move == PursuitMove.Strafe ? enemy.Pace * FlankPaceScale : enemy.Pace;
+        float stride = MathF.Max(1e-3f, enemy.Kind.Speed * MathF.Max(pace, 0.01f) * seconds);
+        Gait gait = new(stride, seconds, grids, queryVisitedCells, walkStep);
+        Quarry? quarry = playerAlive ? new Quarry(actors.Player.Value, playerFeet, playerRadius, currentlyPerceived, sees, distance) : null;
+
+        PursuitStep next = pursuit!.Step(EnemyCrowd.Of(enemy), ref enemy.Pursuit, quarry, order, gait);
+        enemy.Route = next.Walk.Route;
+        enemy.WalkKind = next.Walk.Kind;
+        enemy.MeleeTurn = next.Turn?.Kind;
+        enemy.Waypoint = next.State == PursuitState.Idle ? null : next.Walk.Waypoint ?? next.Walk.Feet;
+
+        if (move == PursuitMove.Strafe && next.State == PursuitState.Blocked)
+            enemy.Mind.FlipFlank();
+
+        if (next.StrikeDue && strikeAction is not null && combat is not null)
+        {
+            if (combat.BeginEnemy(enemy, strikeAction, actors.Player))
+                acting = true;
+        }
+
+        // While lunging, IStrikeRules.Comes owns turning and body motion directly.
+        if (!doing.IsComing && !stunned && doing.Is is not (DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down))
+        {
+            if (next.State == PursuitState.Flee)
+                FaceToward(enemy, next.Walk.Yaw, seconds);
+            else if (currentlyPerceived && sees && (acting || doing.Is == DoingIs.Guard || next.State is PursuitState.Strike or PursuitState.Retreat or PursuitState.Strafe or PursuitState.Wait or PursuitState.Idle))
+                FaceToward(enemy, Facing.Yaw(playerFeet - enemy.Feet, enemy.Yaw), seconds);
+            else if (next.State != PursuitState.Idle)
+                FaceToward(enemy, next.Walk.Yaw, seconds);
+        }
+
+        enemy.PendingWalk = acting ? Stay(enemy) : next.Walk;
+        enemy.PendingPaceScale = pace;
+        enemy.HasPendingWalk = true;
+    }
+
+    // A range wanderer strolls calmly between random points inside its authored area, using Wayfinder + KeepApart so targets never stack.
+    private void DecideWanderer(Enemy enemy, float seconds)
+    {
+        float pace = enemy.Pace;
+        WalkStep walk = Stay(enemy);
+        bool halted = enemy.Stats.Effects.Stunned || enemy.HurtFor > 0f || enemy.Doing.Is is DoingIs.Flinch or DoingIs.Stagger;
+        if (rangeArea is { } area && !halted)
+        {
+            if (enemy.PauseLeft > 0f)
+            {
+                enemy.PauseLeft = MathF.Max(0f, enemy.PauseLeft - seconds);
+                if (enemy.PauseLeft <= 0f) enemy.WanderGoal = PickWanderPoint(area);
+            }
+            else
+            {
+                enemy.WanderGoal ??= PickWanderPoint(area);
+                if (PlanarDistance(enemy.WanderGoal.Value, enemy.Feet) < WaypointReached)
+                {
+                    enemy.WanderGoal = null;
+                    enemy.Waypoint = null;
+                    enemy.PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble());
+                }
+                else if (ways is not null)
+                {
+                    float moveScale = pace * area.MoveScale;
+                    float stride = MathF.Max(1e-3f, enemy.Kind.Speed * MathF.Max(moveScale, 0.01f) * seconds);
+                    walk = ways.Step(EnemyCrowd.Of(enemy), new WalkRequest(enemy.WanderGoal.Value, stride, seconds, grids, queryVisitedCells, walkStep) { ToSpot = true });
+                    enemy.Route = walk.Route;
+                    enemy.WalkKind = walk.Kind;
+                    enemy.Waypoint = walk.Waypoint ?? walk.Feet;
+                    if (walk.Kind != WalkKind.Stay) FaceToward(enemy, walk.Yaw, seconds);
+                }
+            }
+        }
+        enemy.PendingWalk = walk;
+        enemy.PendingPaceScale = pace * (rangeArea?.MoveScale ?? 1f);
+        enemy.HasPendingWalk = true;
+    }
+
+    // --- Walking, Spawning & Handlers ---
+
     private void ConfigureWalking(SpatialSession walkSession, WalkGrid grid, float agentRadius, float agentHeight, uint visitedCells, bool withPursuit)
     {
         grids[0] = grid.Id;
@@ -483,17 +841,18 @@ internal sealed class EnemyDirector : IDisposable
     private void HandleHurt(Enemy enemy)
     {
         enemy.HurtFor = Flinch;
-        enemy.HurtSinceSense = true;
         if (enemy.Role == EnemyRole.Resident)
         {
-            enemy.Aware = true;
+            noticing?.Touch(enemy, CurrentPlayerCue());
             if (actors is not null) combat?.MarkHostile(enemy.ActorId, actors.Player);
         }
     }
 
     private void HandleDied(Enemy enemy)
     {
-        Forget(enemy.Entity);
+        if (enemy.Role != EnemyRole.Wanderer)
+            NotifyAlliesOfLoss(enemy, Loss.Fell);
+        Forget(enemy);
         if (enemy.Role != EnemyRole.Wanderer) fallen.Add(enemy);
         if (actors is { Disposed: false })
         {
@@ -506,192 +865,62 @@ internal sealed class EnemyDirector : IDisposable
 
     private void HandleRemoved(Enemy enemy)
     {
-        Forget(enemy.Entity);
+        Forget(enemy);
         onTargetCountChanged?.Invoke(AliveCount);
     }
 
-    // A resident notices the player it sees (within sight & FOV until already aware), hears within hearing, or when hurt.
-    // A wave chaser always knows where the living player is.
-    private bool Sense(Enemy enemy, bool playerAlive, Vector3 playerFeet, float distance, bool sees)
+    private void NotifyAlliesOfLoss(Enemy lost, Loss loss)
     {
-        bool hurtNow = enemy.HurtSinceSense;
-        enemy.HurtSinceSense = false;
-        if (!playerAlive) return false;
-        if (enemy.Role == EnemyRole.Chaser)
+        if (actors is null || actors.Disposed) return;
+        IReadOnlyList<Enemy> living = Roster;
+        for (int i = 0; i < living.Count; i++)
         {
-            enemy.Aware = true;
-            combat?.MarkHostile(enemy.ActorId, actors!.Player);
-            return true;
+            Enemy ally = living[i];
+            if (ally == lost || !ally.Alive || ally.Mind.Courage is null) continue;
+            if (PlanarDistance(ally.Feet, lost.Feet) > ally.Kind.Sight) continue;
+            if (actors.Barriers.Stops(Reaching.Look, ally.Eye, lost.Eye)) continue;
+            ally.Mind.NotifyAllyLoss(loss);
         }
-        bool heard = distance <= enemy.Kind.Hearing;
-        bool spotted = false;
-        if (sees && distance <= enemy.Kind.Sight)
-        {
-            if (enemy.Aware)
-            {
-                spotted = true;
-            }
-            else
-            {
-                Vector3 to = (playerFeet - enemy.Feet) with { Y = 0f };
-                spotted = to.LengthSquared() <= 1e-6f
-                    || Vector3.Dot(Vector3.Normalize(to), Facing.Forward(enemy.Yaw)) >= MathF.Cos(enemy.Kind.FieldOfViewDegrees * MathF.PI / 360f);
-            }
-        }
-        if (hurtNow || heard || spotted)
-        {
-            enemy.Aware = true;
-            combat?.MarkHostile(enemy.ActorId, actors!.Player);
-            return true;
-        }
-        // If Aware was enabled before Pursuit recorded a target, seed LastSeen once so it searches from there.
-        return enemy.Aware && enemy.Pursuit.Target is null;
     }
 
-    private void DecideHostile(Enemy enemy, bool playerAlive, Vector3 playerFeet, float playerRadius, float distance,
-        bool sees, bool noticed, float seconds, EnemyWalkingTuning walking, PursuitSearch search)
+    private int ChooseClearFlankSide(Enemy self, Vector3 targetFeet, int preferred)
     {
-        ActionDefinition action = actions.Action(enemy.Kind.Action)!;
-        Doing doing = enemy.Doing;
-        bool stunned = enemy.Stats.Effects.Stunned;
-        bool acting = doing.IsActing || doing.Is is DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down || stunned;
-        bool ready = !acting && playerAlive && combat is not null && combat.Readiness(enemy.ActorId, action) == ActionRefusal.None;
-        bool melee = enemy.Kind.KeepAway <= 0f;
-
-        PursuitMove move;
-        if (melee)
+        Vector3 toTarget = (targetFeet - self.Feet) with { Y = 0f };
+        if (toTarget.LengthSquared() < 1e-4f) return preferred;
+        Vector3 forward = Vector3.Normalize(toTarget);
+        Vector3 right = new(-forward.Z, 0f, forward.X);
+        int rightAllies = 0, leftAllies = 0;
+        IReadOnlyList<Enemy> living = Roster;
+        for (int i = 0; i < living.Count; i++)
         {
-            move = PursuitMove.Chase;
+            Enemy other = living[i];
+            if (other == self || !other.Alive) continue;
+            Vector3 off = (other.Feet - self.Feet) with { Y = 0f };
+            float distSq = off.LengthSquared();
+            if (distSq > 6.25f || distSq < 1e-4f) continue; // within 2.5 m
+            float sideDot = Vector3.Dot(off, right);
+            if (sideDot > 0.1f) rightAllies++;
+            else if (sideDot < -0.1f) leftAllies++;
         }
-        else if (acting)
-        {
-            move = PursuitMove.Hold;
-        }
-        else if (noticed && sees && distance < enemy.Kind.KeepAway)
-        {
-            move = PursuitMove.Retreat;
-        }
-        else if (noticed && sees && distance <= enemy.Kind.AttackRange)
-        {
-            move = PursuitMove.Hold;
-        }
-        else
-        {
-            move = PursuitMove.Chase;
-        }
-
-        // Ranged enemies prioritize backing out of KeepAway unless cornered (Blocked or held still by a niche),
-        // since their action cooldown expires during recovery and shooting immediately would pin them at close range.
-        // Configured shielded enemies with breath hold off striking to block an incoming player blow.
-        bool cornered = enemy.Pursuit.State == PursuitState.Blocked
-            || (enemy.Pursuit.State == PursuitState.Retreat && enemy.WalkKind == WalkKind.Stay);
-        bool guardIncoming = enemy.Kind.Guard is { } shield && enemy.Doing.Guard is not null
-            && noticed && sees && !acting && !doing.IsOpen
-            && actors is not null && actors.PlayerDoing.IsActing
-            && actors.TryGetRider(enemy.ActorId, out RiderActor shieldRider)
-            && (enemy.Doing.Guard.Does is GuardIs.Up or GuardIs.Rising ? shieldRider.GuardBreath > 0f : shieldRider.GuardBreath >= shield.CostPerBlow);
-        bool mayStrike = ready && !guardIncoming && (move != PursuitMove.Retreat || cornered);
-
-        // While searching for an unseen target, cap Reach so ranged kinds walk close to LastSeen before advancing the search.
-        float reach = noticed ? enemy.Kind.AttackRange : MathF.Min(enemy.Kind.AttackRange, SearchArrivalRadius);
-        PursuitOrder order = new(move, reach)
-        {
-            MayStrike = mayStrike,
-            TakesTurn = melee,
-            Aside = walking.RetreatAside,
-            Search = enemy.Role == EnemyRole.Resident ? search : null,
-        };
-        float pace = enemy.Pace;
-        float stride = MathF.Max(1e-3f, enemy.Kind.Speed * MathF.Max(pace, 0.01f) * seconds);
-        Gait gait = new(stride, seconds, grids, queryVisitedCells, walkStep);
-        Quarry? quarry = playerAlive ? new Quarry(actors!.Player.Value, playerFeet, playerRadius, noticed, sees, distance) : null;
-
-        PursuitStep next = pursuit!.Step(EnemyCrowd.Of(enemy), ref enemy.Pursuit, quarry, order, gait);
-        enemy.Route = next.Walk.Route;
-        enemy.WalkKind = next.Walk.Kind;
-        enemy.MeleeTurn = next.Turn?.Kind;
-        enemy.Waypoint = next.State == PursuitState.Idle ? null : next.Walk.Waypoint ?? next.Walk.Feet;
-        if (next.State == PursuitState.Lost) enemy.Aware = false;
-
-        if (next.StrikeDue && combat is not null)
-        {
-            doing.Guard?.Release();
-            if (combat.BeginEnemy(enemy, action, actors!.Player))
-                acting = true;
-        }
-
-        DecideGuard(enemy, playerAlive, noticed, sees, acting, ready, stunned);
-
-        // While lunging, IStrikeRules.Comes owns turning and body motion directly.
-        if (!doing.IsComing && !stunned && doing.Is is not (DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down))
-        {
-            if (noticed && sees && (acting || doing.Is == DoingIs.Guard || next.State is PursuitState.Strike or PursuitState.Retreat or PursuitState.Wait or PursuitState.Idle))
-                FaceToward(enemy, Facing.Yaw(playerFeet - enemy.Feet, enemy.Yaw), seconds);
-            else if (next.State != PursuitState.Idle)
-                FaceToward(enemy, next.Walk.Yaw, seconds);
-        }
-
-        bool guarding = doing.Guard is { Does: not GuardIs.Down };
-        enemy.PendingWalk = acting ? Stay(enemy) : next.Walk;
-        enemy.PendingPaceScale = guarding ? pace * 0.5f : pace;
-        enemy.HasPendingWalk = true;
+        if (preferred > 0 && rightAllies > leftAllies) return -1;
+        if (preferred < 0 && leftAllies > rightAllies) return 1;
+        return preferred;
     }
 
-    // Configured shielded enemies raise guard against incoming player attacks or while waiting for an opening,
-    // and lower guard to strike, recover breath, or when losing sight of the player.
-    private void DecideGuard(Enemy enemy, bool playerAlive, bool noticed, bool sees, bool acting, bool ready, bool stunned)
+    private int CountNearbyAllies(Enemy self, float radius)
     {
-        if (enemy.Kind.Guard is not { } config || enemy.Doing.Guard is not { } guard) return;
-        if (!playerAlive || !noticed || !sees || acting || stunned || enemy.Doing.IsOpen)
+        int count = 0;
+        float radiusSq = radius * radius;
+        IReadOnlyList<Enemy> living = Roster;
+        for (int i = 0; i < living.Count; i++)
         {
-            guard.Release();
-            return;
+            Enemy other = living[i];
+            if (other == self || !other.Alive || other.Role == EnemyRole.Wanderer) continue;
+            if (other.Mind.Heart == Heart.Broken) continue;
+            Vector2 d = new(other.Feet.X - self.Feet.X, other.Feet.Z - self.Feet.Z);
+            if (d.LengthSquared() <= radiusSq) count++;
         }
-        bool hasBreath = actors is not null && actors.TryGetRider(enemy.ActorId, out RiderActor rider)
-            && (guard.Does is GuardIs.Up or GuardIs.Rising ? rider.GuardBreath > 0f : rider.GuardBreath >= config.CostPerBlow);
-        bool playerThreat = actors is not null && (actors.PlayerDoing.IsActing || actors.PlayerDoing.Ready is not null);
-        bool shouldGuard = hasBreath && (playerThreat || !ready || enemy.MeleeTurn == MeleeTurnKind.Wait);
-        if (shouldGuard) guard.Press();
-        else guard.Release();
-    }
-
-    // A range wanderer strolls calmly between random points inside its authored area, using Wayfinder + KeepApart so targets never stack.
-    private void DecideWanderer(Enemy enemy, float seconds)
-    {
-        float pace = enemy.Pace;
-        WalkStep walk = Stay(enemy);
-        bool halted = enemy.Stats.Effects.Stunned || enemy.HurtFor > 0f || enemy.Doing.Is is DoingIs.Flinch or DoingIs.Stagger;
-        if (rangeArea is { } area && !halted)
-        {
-            if (enemy.PauseLeft > 0f)
-            {
-                enemy.PauseLeft = MathF.Max(0f, enemy.PauseLeft - seconds);
-                if (enemy.PauseLeft <= 0f) enemy.WanderGoal = PickWanderPoint(area);
-            }
-            else
-            {
-                enemy.WanderGoal ??= PickWanderPoint(area);
-                if (PlanarDistance(enemy.WanderGoal.Value, enemy.Feet) < WaypointReached)
-                {
-                    enemy.WanderGoal = null;
-                    enemy.Waypoint = null;
-                    enemy.PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble());
-                }
-                else if (ways is not null)
-                {
-                    float moveScale = pace * area.MoveScale;
-                    float stride = MathF.Max(1e-3f, enemy.Kind.Speed * MathF.Max(moveScale, 0.01f) * seconds);
-                    walk = ways.Step(EnemyCrowd.Of(enemy), new WalkRequest(enemy.WanderGoal.Value, stride, seconds, grids, queryVisitedCells, walkStep) { ToSpot = true });
-                    enemy.Route = walk.Route;
-                    enemy.WalkKind = walk.Kind;
-                    enemy.Waypoint = walk.Waypoint ?? walk.Feet;
-                    if (walk.Kind != WalkKind.Stay) FaceToward(enemy, walk.Yaw, seconds);
-                }
-            }
-        }
-        enemy.PendingWalk = walk;
-        enemy.PendingPaceScale = pace * (rangeArea?.MoveScale ?? 1f);
-        enemy.HasPendingWalk = true;
+        return count;
     }
 
     // Advances the enemy's physical capsule with ProposeCharacterStep toward WalkStep.Feet, preserving Pace slow, Doing.Goes() push and knockback.
@@ -726,9 +955,40 @@ internal sealed class EnemyDirector : IDisposable
         actors?.SyncTransform(enemy.ActorId, enemy.Feet, enemy.Yaw);
     }
 
+    private Vector3? NearestWalkable(Vector3 spot)
+    {
+        if (navigation is not null) return navigation.Nearest(spot);
+        if (rangeGrid is not null && session is not null && rangeGrid.Usable)
+        {
+            NavigationWaypointReadout result = engine.Spatial.EvaluateNavigationWaypoint(
+                new NavigationStepRequest(session, spot, spot, RangeCellSize, RangeVisitedCells, rangeGrid.Id));
+            return result.Outcome == NavigationPathOutcome.Reached ? result.NextWaypoint : null;
+        }
+        return null;
+    }
+
+    private bool CanReachWalkable(Vector3 from, Vector3 to) =>
+        ways is not null && ways.Reaches(from, to, new BodySize(gridAgentRadius, RangeAgentHeight), grids);
+
+    private PlayerSenseCue CurrentPlayerCue() => playerCue?.Invoke() ?? default;
+
+    private float PlayerHealthRatio()
+    {
+        if (actors is null || !actors.TryGetRider(actors.Player, out RiderActor rider)) return 1f;
+        var health = rider.Stats.Health;
+        return health.MaximumValue > 0d ? Math.Clamp((float)(health.Current / health.MaximumValue), 0f, 1f) : 1f;
+    }
+
     private Vector3 PickWanderPoint(WanderArea area) => new(
         float.Lerp(area.Min.X, area.Max.X, (float)random.NextDouble()), 0f,
         float.Lerp(area.Min.Y, area.Max.Y, (float)random.NextDouble()));
+
+    private static string DescribeAwareness(Enemy e) => e.Awareness switch
+    {
+        Awareness.Knows => " aware",
+        Awareness.Uneasy => FormattableString.Invariant($" uneasy({e.AwarenessShare * 100f:0}%)"),
+        _ => "",
+    };
 
     private static void FaceToward(Enemy enemy, float targetYaw, float seconds)
     {
@@ -740,16 +1000,17 @@ internal sealed class EnemyDirector : IDisposable
 
     private static float PlanarDistance(Vector3 a, Vector3 b) => Vector2.Distance(new(a.X, a.Z), new(b.X, b.Z));
 
-    private void Forget(ulong entity)
+    private void Forget(Enemy enemy)
     {
-        if (pursuit is not null) pursuit.Forget(entity);
-        else ways?.Forget(entity);
+        noticing?.Forget(enemy);
+        if (pursuit is not null) pursuit.Forget(enemy.Entity);
+        else ways?.Forget(enemy.Entity);
     }
 
     private void ForgetAll()
     {
         IReadOnlyList<Enemy> living = Roster;
-        for (int i = 0; i < living.Count; i++) Forget(living[i].Entity);
+        for (int i = 0; i < living.Count; i++) Forget(living[i]);
     }
 
     private void Clear()
@@ -767,6 +1028,33 @@ internal sealed class EnemyDirector : IDisposable
         actors is not null && !actors.Disposed
             ? actors
             : throw new InvalidOperationException("Cannot spawn enemies without an active level roster.");
+
+    private sealed class TacticContext(ActionCatalog actions) : ITacticContext
+    {
+        private CombatStrikes? combat;
+        private Enemy? enemy;
+        private ActorId target;
+
+        internal void BindCombat(CombatStrikes? activeCombat) => combat = activeCombat;
+
+        internal void BindActor(Enemy currentEnemy, ActorId currentTarget)
+        {
+            enemy = currentEnemy;
+            target = currentTarget;
+        }
+
+        public ActionRefusal ActionReady(string actionId)
+        {
+            if (combat is null || enemy is null || actions.Action(actionId) is not { } action) return ActionRefusal.Busy;
+            return combat.Readiness(enemy.ActorId, action);
+        }
+
+        public bool HasTurnFor(string actionId)
+        {
+            if (combat is null || enemy is null || actions.Action(actionId) is not { } action) return true;
+            return combat.HasTurn(enemy, action, target);
+        }
+    }
 }
 
 /// <summary>An open wandering area for passive shooting-gallery targets: bounds in XZ, pause range, speed share and spawn spots.</summary>

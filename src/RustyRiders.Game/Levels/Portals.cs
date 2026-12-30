@@ -148,6 +148,9 @@ internal sealed class Portals : IDisposable
     /// <summary>The portals and markers as published appearance facts.</summary>
     internal IEnumerable<AppearanceFact> Facts => facts;
 
+    /// <summary>The portals' colour-matched aperture light descriptors for Engine light probing.</summary>
+    internal IEnumerable<LightDescriptor> LightDescriptors => lightSpecs.Select(s => s.Descriptor);
+
     /// <summary>Creates each portal's colour-matched aperture light once the level becomes the active scene.</summary>
     internal void Light(IEngineContext engine)
     {

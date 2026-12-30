@@ -44,6 +44,8 @@ internal sealed partial class LevelScene : IWalkScene
     private readonly float cellSize;
     private readonly Color background;
     private readonly string level;
+    private readonly AtmosphereDefinition effectiveAtmosphere;
+    private LightDescriptor[] noticingLights = [];
     private string found = "";
     private Func<string> built = () => "tiles";
     private bool shown;
@@ -123,11 +125,18 @@ internal sealed partial class LevelScene : IWalkScene
         engine.Spatial.ReplaceCollision(collision.Request(Session));
         Navigation = new LevelNavigation(engine, Session, rules.Navigation, floorMin, floorMax, deferred);
         portalLook = rules.Points.Portal;
+        effectiveAtmosphere = kit?.Atmosphere ?? rules.Atmosphere;
         placePoints = () =>
         {
             Points = LevelPoints.Place(plan, rules.Points, rules.Worlds, data.Tileset.Id, seed, cell => CellCenter(cell.X, cell.Z), Navigation);
             problems.AddRange(Points.Problems);
             portals = new Portals(engine, rules.Points, Points);
+            noticingLights =
+            [
+                .. effectiveAtmosphere.ToLightDescriptors(),
+                .. (generated as LevelKit)?.LightDescriptors ?? [],
+                .. portals.LightDescriptors,
+            ];
             Playable = Points.Rifts.Count >= rules.Points.MinimumRifts;
             SpawnFeet = Points.Arrival + Vector3.UnitY * spawnLift;
             found = $"\n{Points.Rifts.Count} rifts · {Points.Caches.Count} caches · {Points.Residents.Count} resident spots · {Navigation.Summary}";
@@ -150,6 +159,8 @@ internal sealed partial class LevelScene : IWalkScene
     internal LevelNavigation Navigation { get; }
     /// <summary>The kit's authored world atmosphere, or null to take the product's default atmosphere.</summary>
     internal AtmosphereDefinition? Atmosphere { get; }
+    /// <summary>The scene's active lights (atmosphere fill/key, kit sconces and portals) for <see cref="RustyWorlds.Noticing.Noticing"/> light probes.</summary>
+    internal LightDescriptor[] NoticingLights => noticingLights;
     /// <summary>Whether the arrival can walk to at least the minimum number of rifts; a level that cannot is rejected.</summary>
     internal bool Playable { get; private set; }
     /// <summary>The gameplay points, placed on the navigation once it is installed (<see cref="Settle"/>).</summary>

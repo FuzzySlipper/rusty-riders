@@ -32,6 +32,7 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
 
     private readonly PlayerVitals vitals;
     private readonly Dictionary<ActorId, PendingSpawn> pending = [];
+    private readonly Dictionary<EnemyKind, TacticChoice[]> compiledTactics = new(ReferenceEqualityComparer.Instance);
     private readonly List<Enemy> livingEnemies = [];
     private readonly List<Enemy> corpseEnemies = [];
     private readonly List<TrainingDummy> dummies = [];
@@ -47,7 +48,9 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         PlayerVitals vitals,
         Vector3 playerFeet,
         float playerYaw,
-        BodySize playerBody)
+        BodySize playerBody,
+        IAudioService? audio = null,
+        IBarrierRules? barrierRules = null)
     {
         Place = place;
         Session = session;
@@ -60,7 +63,7 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         Roster = new Roster(Store, Ledger, this);
         Harm = new Harm(Ledger, Roster, this);
         Sides = new Sides(Ledger, Roster, RiderSides.Between);
-        Barriers = new Barriers(spatial, session);
+        Barriers = new Barriers(spatial, session, rules: barrierRules, audio: audio);
 
         PlayerDoing = new Doing();
         Player = Ledger.Know(ActorOrigin.Named(PlayerName));
@@ -98,19 +101,28 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         onEnemyRemoved = removed;
     }
 
-    /// <summary>Spawns an enemy (resident, chaser, or range wanderer) as a uniform <see cref="Roster"/> actor.</summary>
+    /// <summary>Spawns an enemy (resident, chaser, or range wanderer) as a uniform <see cref="Roster"/> actor with an <see cref="IMind"/>.</summary>
     internal Enemy SpawnEnemy(EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, float yaw, EnemyRole role, BodySize body, bool settle = true)
     {
         ObjectDisposedException.ThrowIf(Disposed, this);
         ActorId id = Roster.Make(ActorOrigin.Made(kind.Id, Place), new Spot(Place, feet, yaw));
         Doing doing = new() { Guard = kind.Guard is not null ? new Guard() : null };
-        Enemy enemy = new(id, kind, mechanics, feet, role, body, doing) { Yaw = yaw };
+        TacticChoice[] choices = role == EnemyRole.Wanderer ? EnemyTactics.WanderList : TacticsFor(kind);
+        EnemyMind mind = new(id, kind, role, choices);
+        Enemy enemy = new(id, kind, mechanics, feet, role, body, doing, mind) { Yaw = yaw };
         string side = role == EnemyRole.Wanderer ? RiderSides.Target : RiderSides.Hostile;
         pending[id] = new PendingSpawn(new Body(body), side,
             new RiderActor(RiderRole.Enemy, kind.Name, enemy.Stats, doing, kind.EffectiveReels, enemy: enemy, guardConfig: kind.Guard));
         enemy.Stats.BindHealth(this, id);
         if (settle) Roster.Step(Roster.Now);
         return enemy;
+    }
+
+    private TacticChoice[] TacticsFor(EnemyKind kind)
+    {
+        if (!compiledTactics.TryGetValue(kind, out TacticChoice[]? choices))
+            compiledTactics[kind] = choices = EnemyTactics.Compile(kind);
+        return choices;
     }
 
     /// <summary>Spawns a training dummy as a uniform <see cref="Roster"/> actor on the <see cref="RiderSides.Target"/> side.</summary>

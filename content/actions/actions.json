@@ -256,6 +256,37 @@
       "commitLabel": "Claw"
     },
     {
+      "id": "ripper-lunge",
+      "name": "Pounce",
+      "delivery": {
+        "kind": "Melee",
+        "range": 3.8,
+        "width": 0.7,
+        "way": [ 0, 0.1, 1.0 ],
+        "push": 0.65
+      },
+      "cost": {
+        "tracks": {}
+      },
+      "timing": {
+        "windup": 0.45,
+        "commit": 0.14,
+        "recovery": 0.55,
+        "cooldown": 2.4
+      },
+      "damage": [
+        {
+          "kind": "physical",
+          "amount": 11,
+          "scaling": []
+        }
+      ],
+      "effects": [],
+      "selfEffects": [],
+      "windupLabel": "Crouching",
+      "commitLabel": "Pounce"
+    },
+    {
       "id": "gunner-bolt",
       "name": "Bolt",
       "delivery": {

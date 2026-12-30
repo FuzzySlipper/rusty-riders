@@ -34,5 +34,23 @@
     "apart": 0.35,
     "patience": 2.0,
     "fromBehind": 1.5
+  },
+  "noticing": {
+    "ambientLightFloor": 0.55,
+    "fallbackLight": 0.8,
+    "referenceLuminance": 2.0,
+    "wallSoundLeft": 0.25,
+    "footstepStride": 2.0,
+    "sprintStride": 1.6,
+    "crouchStepCarries": 0,
+    "walkStepCarries": 7,
+    "sprintStepCarries": 14,
+    "meleeSoundCarries": 6,
+    "gunshotSoundCarries": 28,
+    "spellSoundCarries": 18,
+    "blastSoundCarries": 32,
+    "memorySeconds": 30,
+    "investigatePace": 0.72,
+    "touchMargin": 0.15
   }
 }

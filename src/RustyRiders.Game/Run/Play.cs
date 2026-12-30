@@ -89,7 +89,9 @@ internal sealed class Play : IDisposable
             _ => LevelRoster.LevelPlace,
         };
         actors = new LevelRoster(place, engine.Spatial, scene.Session, Vitals,
-            scene.SpawnFeet, scene.SpawnYawDegrees * MathF.PI / 180f, walker.BodySize);
+            scene.SpawnFeet, scene.SpawnYawDegrees * MathF.PI / 180f, walker.BodySize,
+            audio: engine.Audio,
+            barrierRules: new LevelBarrierRules(Enemies.Catalog.Chase.EffectiveNoticing.WallSoundLeft));
         strikes = new CombatStrikes(
             actors,
             Combat.Actions,
@@ -98,6 +100,12 @@ internal sealed class Play : IDisposable
             () => walker.EyePosition,
             () => walker.Motion.ControlledVelocity,
             (enemy, lungeStep, dt) => Enemies.MoveLungeStep(enemy, in lungeStep, dt));
+        strikes.BindNoise((by, action, at) => Enemies.ReportCombatNoise(by, action, at));
+
+        Func<PlayerSenseCue> playerCue = () => new PlayerSenseCue(
+            walker.Motion.ControlledVelocity,
+            walker.Motion.Stance == CharacterStance.Crouched,
+            walker.OnFoot.SprintOn);
 
         walker.BindActors(actors);
         Combat.Enter(actors, strikes);
@@ -105,7 +113,7 @@ internal sealed class Play : IDisposable
         if (scene is LevelScene level)
         {
             range = null;
-            Enemies.Attach(actors, strikes);
+            Enemies.Attach(actors, strikes, playerSenseCue: playerCue);
             Enemies.Enter(level, depth, seed);
             Pickups.Enter(level.Points.Caches, tileset, seed, rewardMultiplier);
         }
@@ -113,8 +121,8 @@ internal sealed class Play : IDisposable
         {
             range = rangeScene;
             strikes.AttachProps(rangeScene.Props);
-            Enemies.Attach(actors, strikes, rangeScene.SetTargetCount);
-            Enemies.EnterRange(rangeScene.Session, rangeScene.Definition.ToWanderArea(), seed);
+            Enemies.Attach(actors, strikes, rangeScene.SetTargetCount, playerCue);
+            Enemies.EnterRange(rangeScene.Session, rangeScene.Definition.ToWanderArea(), seed, rangeScene.Atmosphere.ToLightDescriptors());
             rangeScene.SetTargetCount(Enemies.AliveCount);
             Pickups.Leave();
             Combat.EquipAllAndRefill();
@@ -122,7 +130,7 @@ internal sealed class Play : IDisposable
         else
         {
             range = null;
-            Enemies.Attach(actors, strikes);
+            Enemies.Attach(actors, strikes, playerSenseCue: playerCue);
             Enemies.Leave();
             Pickups.Leave();
         }
@@ -341,6 +349,7 @@ internal sealed class Play : IDisposable
         Combat.Detach();
         Enemies.Leave();
         Enemies.Attach(null, null);
+        strikes?.BindNoise(null);
         strikes?.AttachProps(null);
         strikes = null;
         actors?.Dispose();

@@ -1,12 +1,20 @@
 using System.Numerics;
+using Rusty.Engine;
 using Rusty.Engine.Entities;
 using Rusty.Engine.Mechanics;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Enemies;
 using RustyWorlds.Actors;
+using RustyWorlds.Between;
 using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Actors;
+
+/// <summary>Solid stone dungeon walls attenuate straight-through sound so round-corner doorway paths carry cleanly.</summary>
+internal sealed class LevelBarrierRules(float wallSoundLeft) : IBarrierRules
+{
+    public float Left(in SpatialHit first, in SpatialHit last) => wallSoundLeft;
+}
 
 /// <summary>
 /// <see cref="IActorMaker{TKept, TNotes}"/>, <see cref="IRosterRules"/>, <see cref="IHarmRules"/>, and
@@ -41,7 +49,10 @@ internal sealed partial class LevelRoster
         actor.Add(spawn.Rider);
         spawn.Rider.Stats.BindHealth(this, who);
         if (spawn.Rider.Role == RiderRole.Enemy && spawn.Rider.Enemy is { } enemy)
+        {
+            actor.Add<IMind>(enemy.Mind);
             livingEnemies.Add(enemy);
+        }
     }
 
     public RiderKept? Read(ActorId who, Actor actor, ActorOrigin origin) => null;

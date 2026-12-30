@@ -41,10 +41,12 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     private readonly Dictionary<ulong, ActiveDeed> deeds = [];
     private readonly List<ulong> finishedDeeds = [];
     private readonly Dictionary<ActorId, ulong> latestDeedByActor = [];
+    private readonly Dictionary<(string Kind, string Action), Attack> enemyAttackPreviews = [];
     private readonly Nearby crosshairNear = new();
 
     private PhysicsProps? props;
     private Action<HitOutcome>? onHit;
+    private Action<ActorId, ActionDefinition, Vector3>? onNoise;
     private Action<string, string, float>? onPlayerMoment;
     private Action<Vector3>? onBurst;
     private Action<ActionDefinition, bool, bool>? onPlayerSwingEnded;
@@ -93,6 +95,8 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
         !actors.Disposed && pendingPlayerReleaseDeed != 0 && actors.PlayerDoing.Ready is { } ready && ready.Deed == pendingPlayerReleaseDeed;
 
     internal void AttachProps(PhysicsProps? rangeProps) => props = rangeProps;
+
+    internal void BindNoise(Action<ActorId, ActionDefinition, Vector3>? noise) => onNoise = noise;
 
     internal void BindPlayerCallbacks(
         Action<HitOutcome>? hit,
@@ -193,6 +197,21 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     internal void LooksAbout()
     {
         if (!actors.Disposed) Strikes.LooksAbout(actors.Player);
+    }
+
+    /// <summary>Checks whether <paramref name="enemy"/> currently holds a <see cref="Pressure"/> turn to begin <paramref name="action"/> against <paramref name="target"/>.</summary>
+    internal bool HasTurn(Enemy enemy, ActionDefinition action, ActorId target)
+    {
+        if (actors.Disposed || !enemy.Alive) return false;
+        if (actors.Roster.PresenceOf(enemy.ActorId) == Presence.Away || actors.Roster.PresenceOf(target) == Presence.Away) return false;
+        (string, string) key = (enemy.Kind.Id, action.Id);
+        if (!enemyAttackPreviews.TryGetValue(key, out Attack? preview))
+        {
+            if (!actors.TryGetRider(enemy.ActorId, out RiderActor rider)) return false;
+            preview = BuildAttack(rider, action, 1f);
+            enemyAttackPreviews[key] = preview;
+        }
+        return Strikes.HasTurn(enemy.ActorId, preview, target);
     }
 
     /// <summary>Starts an enemy attack against <paramref name="target"/> through <see cref="Strikes"/> (respecting <see cref="Pressure"/> and <see cref="Lunge"/>).</summary>
@@ -360,6 +379,8 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
         {
             deed.LandingCued = true;
             onPlayerMoment?.Invoke(action.Id, "Landing", landingAt);
+            if (action.Delivery.Kind == DeliveryKind.Melee && actors.Roster.PresenceOf(actors.Player) != Presence.Away)
+                onNoise?.Invoke(actors.Player, action, actors.Roster.StandingOf(actors.Player).Feet);
         }
         foreach (ActionEvent cue in action.Cues)
         {

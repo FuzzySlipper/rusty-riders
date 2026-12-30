@@ -41,9 +41,28 @@ internal sealed record EnemyCatalog(EnemyKind[] Kinds, ChaseTuning Chase, ChaseM
 /// </summary>
 internal sealed record EnemyKind(string Id, string Name, EnemyLook Look, ActorStatBlock Stats, string Action, float AttackRange,
     float KeepAway, float Speed, float Sight, float FieldOfViewDegrees, float Hearing,
-    EnemyLunge? Lunge = null, EnemyReels? Reels = null, GuardConfig? Guard = null)
+    EnemyLunge? Lunge = null, EnemyReels? Reels = null, GuardConfig? Guard = null,
+    EnemyTactic[]? Tactics = null, EnemyChooserTuning? Chooser = null, EnemyCourageTuning? Courage = null,
+    EnemyNoticingTuning? Noticing = null)
 {
     internal ReelValues EffectiveReels => (Reels ?? EnemyReels.Default).ToReelValues();
+    internal EnemyChooserTuning EffectiveChooser => Chooser ?? EnemyChooserTuning.Default;
+    internal EnemyNoticingTuning EffectiveNoticing => Noticing ?? EnemyNoticingTuning.Default;
+
+    /// <summary>The authored tactic list, or a default list synthesized from the kind's primary action and ranges.</summary>
+    internal EnemyTactic[] EffectiveTactics => Tactics is { Length: > 0 } authored ? authored : BuildDefaultTactics();
+
+    /// <summary>Returns the authored <see cref="EnemyLunge"/> for <paramref name="actionId"/>, preferring a tactic-specific curve.</summary>
+    internal EnemyLunge? LungeFor(string actionId)
+    {
+        if (Tactics is { Length: > 0 })
+        {
+            for (int i = 0; i < Tactics.Length; i++)
+                if (Tactics[i].Lunge is { } tacticLunge && string.Equals(Tactics[i].Action, actionId, StringComparison.Ordinal))
+                    return tacticLunge;
+        }
+        return Lunge;
+    }
 
     internal void Validate(string at, MechanicsDefinition mechanics, ActionCatalog actions)
     {
@@ -69,6 +88,38 @@ internal sealed record EnemyKind(string Id, string Name, EnemyLook Look, ActorSt
         Lunge?.Validate(path, $"{at}.lunge");
         Reels?.Validate(path, $"{at}.reels");
         Guard?.Validate(path, $"{at}.guard");
+        Chooser?.Validate(path, $"{at}.chooser");
+        Courage?.Validate(path, $"{at}.courage");
+        Noticing?.Validate(path, $"{at}.noticing");
+        if (Tactics is not null)
+        {
+            Authored.Require(Tactics.Length > 0, path, $"{at}.tactics", "must list at least one tactic when present.");
+            string? duplicate = Tactics.GroupBy(t => t.Name).FirstOrDefault(g => g.Count() > 1)?.Key;
+            Authored.Require(duplicate is null, path, $"{at}.tactics", $"tactic name '{duplicate}' appears more than once.");
+            for (int i = 0; i < Tactics.Length; i++) Tactics[i].Validate(path, $"{at}.tactics[{i}]", actions);
+        }
+    }
+
+    private EnemyTactic[] BuildDefaultTactics()
+    {
+        List<EnemyTactic> list = [];
+        if (Courage is not null)
+            list.Add(new EnemyTactic("flee", TacticKind.Flee, 0f, AtLeast: 1.2f, BrokenBonus: 120f));
+        if (KeepAway > 0f)
+        {
+            list.Add(new EnemyTactic("keep-away", TacticKind.KeepAway, 80f, MaxRange: KeepAway, AtLeast: 0.4f, RequiresLineOfSight: true, CloseBonus: 15f));
+            list.Add(new EnemyTactic("attack", TacticKind.Attack, 65f, Action: Action, MaxRange: AttackRange, RequiresLineOfSight: true, WhenCornered: true));
+            list.Add(new EnemyTactic("hold-range", TacticKind.Hold, 42f, MinRange: KeepAway * 0.95f, MaxRange: AttackRange, AtLeast: 0.3f, RequiresLineOfSight: true));
+            list.Add(new EnemyTactic("advance", TacticKind.Chase, 35f, AtLeast: 0.35f));
+        }
+        else
+        {
+            list.Add(new EnemyTactic("attack", TacticKind.Attack, 65f, Action: Action, MaxRange: AttackRange, RequiresLineOfSight: true, RequiresTurn: true));
+            if (Guard is not null)
+                list.Add(new EnemyTactic("guard", TacticKind.Guard, 32f, MaxRange: AttackRange + 1.5f, AtLeast: 0.4f, TargetAttackingBonus: 35f));
+            list.Add(new EnemyTactic("chase", TacticKind.Chase, 35f, AtLeast: 0.3f));
+        }
+        return [.. list];
     }
 }
 
@@ -296,12 +347,14 @@ internal sealed record EnemyPressureTuning(
 /// </summary>
 internal sealed record ChaseTuning(DepthCurve ChaseSeconds, DepthCurve WaveSize, float WaveGrowth, DepthCurve WaveSeconds, float WaveShrink,
     int MaximumAlive, KindWeight[] WaveKinds, int ResidentsPerSpot, KindWeight[] ResidentKinds, float SpawnSpread, float RepathSeconds,
-    float Separation, float WarningSeconds, EnemyWalkingTuning? Walking = null, EnemyPressureTuning? Pressure = null)
+    float Separation, float WarningSeconds, EnemyWalkingTuning? Walking = null, EnemyPressureTuning? Pressure = null,
+    EnemyPerceptionTuning? Noticing = null)
 {
     internal const string Path = "enemies/chase.json";
 
     internal EnemyWalkingTuning EffectiveWalking => Walking ?? EnemyWalkingTuning.Default;
     internal EnemyPressureTuning EffectivePressure => Pressure ?? EnemyPressureTuning.Default;
+    internal EnemyPerceptionTuning EffectiveNoticing => Noticing ?? EnemyPerceptionTuning.Default;
 
     internal void Validate(EnemyKind[] kinds)
     {
@@ -320,6 +373,7 @@ internal sealed record ChaseTuning(DepthCurve ChaseSeconds, DepthCurve WaveSize,
         Authored.AtLeast(Path, "warningSeconds", WarningSeconds, 0);
         EffectiveWalking.Validate();
         EffectivePressure.Validate();
+        EffectiveNoticing.Validate();
 
         void Weights(string field, KindWeight[] weights)
         {
@@ -361,8 +415,13 @@ internal sealed record ChaseMessages(string Chase, string Wave, string Warning, 
     RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(EnemyKindFile))]
+[JsonSerializable(typeof(EnemyTactic))]
+[JsonSerializable(typeof(EnemyChooserTuning))]
+[JsonSerializable(typeof(EnemyCourageTuning))]
+[JsonSerializable(typeof(EnemyNoticingTuning))]
 [JsonSerializable(typeof(ChaseTuning))]
 [JsonSerializable(typeof(EnemyWalkingTuning))]
 [JsonSerializable(typeof(EnemyPressureTuning))]
+[JsonSerializable(typeof(EnemyPerceptionTuning))]
 [JsonSerializable(typeof(ChaseMessages))]
 internal sealed partial class EnemyJson : JsonSerializerContext;

@@ -52,6 +52,19 @@ internal sealed record AtmosphereDefinition(
         ImageEffect?.Validate(path, Field("imageEffect"));
         if (BackgroundColor is not null) Authored.Colour(path, Field("backgroundColor"), BackgroundColor);
     }
+
+    internal LightDescriptor[] ToLightDescriptors()
+    {
+        Vector3 sky = Authored.Vector(Hemisphere.SkyColor);
+        Vector3 ground = Authored.Vector(Hemisphere.GroundColor);
+        LightDescriptor hemi = new(LightKind.Hemisphere, sky, Hemisphere.Intensity, true, Vector3.Zero, -Vector3.UnitY,
+            false, 0, 0, 0, 0, LightShadowIntent.Disabled, 0, 0, false, ground);
+        if (Key is not { Intensity: > 0 } key) return [hemi];
+        Vector3 direction = Vector3.Normalize(Authored.Vector(key.Direction));
+        LightDescriptor directional = new(LightKind.Directional, Authored.Vector(key.Color), key.Intensity, true, Vector3.Zero, direction,
+            false, 0, 0, 0, 0, key.Shadows ? LightShadowIntent.Requested : LightShadowIntent.Disabled);
+        return [hemi, directional];
+    }
 }
 
 /// <summary>World hemisphere fill: linear RGB sky colour from above, ground colour from below, scaled by <see cref="Intensity"/>.</summary>

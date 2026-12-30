@@ -71,6 +71,7 @@ internal sealed class LevelKit : IGeneratedLevel
         $"{built}, {bands} meshes, {sections.Count} sections, geometry {geometrySeconds:0.000} s, meshes {makeSeconds:0.000} s over {updates} updates (longest {longestUpdate * 1000:0.0} ms)");
     public IEnumerable<Appearance> Sections => sections.Select(section => section.Appearance);
     public IReadOnlyList<MeshResource> Collision => [solid];
+    internal IEnumerable<LightDescriptor> LightDescriptors => sconces.Select(s => s.Descriptor);
 
     /// <summary>
     /// One update's share of making the sections in the background: creates and cuts bands until

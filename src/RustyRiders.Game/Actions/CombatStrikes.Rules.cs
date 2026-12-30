@@ -101,6 +101,8 @@ internal sealed partial class CombatStrikes
 
         if (who == actors.Player && definition.Delivery.Kind is DeliveryKind.Hitscan or DeliveryKind.Projectile)
             onPlayerFired?.Invoke(definition);
+        if (definition.Delivery.Kind is DeliveryKind.Hitscan or DeliveryKind.Projectile && actors.Roster.PresenceOf(who) != Presence.Away)
+            onNoise?.Invoke(who, definition, actors.Roster.StandingOf(who).Feet);
         return true;
     }
 
@@ -313,6 +315,8 @@ internal sealed partial class CombatStrikes
         }
         if (blast.By == actors.Player && !hitAnything && actions.Action(blast.Of.Name) is { } definition)
             onPlayerMissed?.Invoke(definition);
+        if (blast.By is ActorId blaster && actions.Action(blast.Of.Name) is { } blastAction)
+            onNoise?.Invoke(blaster, blastAction, blast.At);
     }
 
     private static Attack BuildAttack(RiderActor rider, ActionDefinition def, float scale)
@@ -320,7 +324,7 @@ internal sealed partial class CombatStrikes
         ActionDelivery d = def.Delivery;
 
         // Melee enemies with an authored Lunge run on Lunge's BlowTimes, BlowPath, BlowCurve, and TurnValues.
-        if (rider.Enemy is { Kind.Lunge: { } enemyLunge } && d.Kind == DeliveryKind.Melee)
+        if (rider.Enemy is { Kind: { } enemyKind } && d.Kind == DeliveryKind.Melee && enemyKind.LungeFor(def.Id) is { } enemyLunge)
         {
             return new Attack(def.Id, enemyLunge.ToLunge(scale))
             {

@@ -80,7 +80,86 @@
         "flinches": 0.35,
         "staggers": 0.9,
         "pushed": 0.15
-      }
+      },
+      "noticing": {
+        "fades": 0.05,
+        "warns": 0.48,
+        "follows": 1.5,
+        "chance": 0.2,
+        "sightFactor": 1.5,
+        "hearingFactor": 1.0
+      },
+      "chooser": {
+        "nearly": 0.8,
+        "clearly": 1.25,
+        "every": 0.33,
+        "answers": 0.24
+      },
+      "tactics": [
+        {
+          "name": "quick-claw",
+          "kind": "Attack",
+          "action": "ripper-claw",
+          "baseWorth": 62,
+          "maxRange": 2.3,
+          "requiresLineOfSight": true,
+          "requiresTurn": true,
+          "closeBonus": 12
+        },
+        {
+          "name": "pounce-lunge",
+          "kind": "Attack",
+          "action": "ripper-lunge",
+          "baseWorth": 68,
+          "minRange": 2.2,
+          "maxRange": 3.6,
+          "requiresLineOfSight": true,
+          "requiresTurn": true,
+          "targetHurtBonus": 10,
+          "lunge": {
+            "back": 0.42,
+            "holds": 0.36,
+            "strike": 0.14,
+            "recovery": 0.55,
+            "handFrom": [ 0.32, 1.35, -0.10 ],
+            "handTo": [ 0.02, 1.18, 0.58 ],
+            "bladeRight": 45,
+            "bladeUp": 20,
+            "drawn": 1.4,
+            "climax": 2.15,
+            "from": "Ahead",
+            "leads": 14,
+            "outAt": 0.7,
+            "growsFrom": 0.35,
+            "comesTo": 1.6,
+            "comesAtMost": 1.35,
+            "comesAtSpeed": 9.0,
+            "leaps": 0.3,
+            "turnsInWarning": 140,
+            "turnsUntil": 0.65,
+            "turnsBetween": 240,
+            "turnsSmooth": 0.15
+          }
+        },
+        {
+          "name": "flank",
+          "kind": "Flank",
+          "baseWorth": 46,
+          "minRange": 2.0,
+          "maxRange": 5.5,
+          "atLeast": 0.55,
+          "requiresLineOfSight": true,
+          "whenNoTurn": true,
+          "targetGuardingBonus": 18,
+          "blastThreatBonus": 40
+        },
+        {
+          "name": "chase",
+          "kind": "Chase",
+          "baseWorth": 34,
+          "atLeast": 0.3
+        }
+      ]
     },
     {
       "id": "gunner",
@@ -141,7 +220,96 @@
         "flinches": 0.35,
         "staggers": 0.9,
         "pushed": 0.15
-      }
+      },
+      "noticing": {
+        "fades": 0.05,
+        "warns": 0.45,
+        "follows": 1.5,
+        "chance": 0.2,
+        "sightFactor": 2.2,
+        "hearingFactor": 1.0
+      },
+      "chooser": {
+        "nearly": 0.8,
+        "clearly": 1.25,
+        "every": 0.33,
+        "answers": 0.28
+      },
+      "courage": {
+        "starts": 55,
+        "woundsWeight": 45,
+        "allyFellPenalty": 12,
+        "allyRanPenalty": 8,
+        "nearbyAllyBonus": 5,
+        "maxAllyBonus": 15,
+        "allyRadius": 10,
+        "wavers": 40,
+        "breaks": 20,
+        "clearly": 5,
+        "waversFor": 0.8,
+        "rests": 6,
+        "returns": 1,
+        "fleeDistance": 12,
+        "safeDistance": 14,
+        "appliesToChasers": false
+      },
+      "tactics": [
+        {
+          "name": "flee",
+          "kind": "Flee",
+          "baseWorth": 0,
+          "atLeast": 1.2,
+          "brokenBonus": 120
+        },
+        {
+          "name": "keep-away",
+          "kind": "KeepAway",
+          "baseWorth": 82,
+          "maxRange": 9.0,
+          "atLeast": 0.4,
+          "requiresLineOfSight": true,
+          "closeBonus": 18,
+          "waveringBonus": 15,
+          "blastThreatBonus": 35
+        },
+        {
+          "name": "bolt",
+          "kind": "Attack",
+          "action": "gunner-bolt",
+          "baseWorth": 66,
+          "maxRange": 22.0,
+          "requiresLineOfSight": true,
+          "whenCornered": true,
+          "targetHurtBonus": 10
+        },
+        {
+          "name": "reposition",
+          "kind": "Flank",
+          "baseWorth": 30,
+          "minRange": 8.5,
+          "maxRange": 22.0,
+          "atLeast": 0.55,
+          "requiresLineOfSight": true,
+          "targetAttackingBonus": 18,
+          "waveringBonus": 22,
+          "blastThreatBonus": 45
+        },
+        {
+          "name": "hold-range",
+          "kind": "Hold",
+          "baseWorth": 42,
+          "minRange": 8.5,
+          "maxRange": 22.0,
+          "atLeast": 0.3,
+          "requiresLineOfSight": true
+        },
+        {
+          "name": "advance",
+          "kind": "Chase",
+          "baseWorth": 35,
+          "atLeast": 0.35
+        }
+      ]
     },
     {
       "id": "brute",
@@ -227,7 +395,50 @@
         "flinches": 0.3,
         "staggers": 1.0,
         "pushed": 0.18
-      }
+      },
+      "noticing": {
+        "fades": 0.05,
+        "warns": 0.5,
+        "follows": 1.5,
+        "chance": 0.2,
+        "sightFactor": 1.25,
+        "hearingFactor": 1.0
+      },
+      "chooser": {
+        "nearly": 0.85,
+        "clearly": 1.3,
+        "every": 0.35,
+        "answers": 0.35
+      },
+      "tactics": [
+        {
+          "name": "heavy-slam",
+          "kind": "Attack",
+          "action": "brute-slam",
+          "baseWorth": 74,
+          "maxRange": 2.6,
+          "requiresLineOfSight": true,
+          "requiresTurn": true,
+          "targetGuardingBonus": 22
+        },
+        {
+          "name": "close-in",
+          "kind": "Chase",
+          "baseWorth": 36,
+          "atLeast": 0.35
+        },
+        {
+          "name": "press-flank",
+          "kind": "Flank",
+          "baseWorth": 28,
+          "minRange": 1.8,
+          "maxRange": 5.0,
+          "atLeast": 0.5,
+          "requiresLineOfSight": true,
+          "whenNoTurn": true,
+          "blastThreatBonus": 35
+        }
+      ]
     }
   ]
 }

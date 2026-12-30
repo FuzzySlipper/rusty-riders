@@ -3,6 +3,7 @@ using Rusty.Engine;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Content;
 using RustyWorlds.Actors;
+using RustyWorlds.Noticing;
 
 namespace RustyRiders.Game.Enemies;
 
@@ -23,7 +24,7 @@ internal sealed class EnemyView : IDisposable
 
     private readonly IEngineContext engine;
     private readonly Dictionary<string, (RenderResource Model, float Scale)> models = [];
-    private readonly Dictionary<string, (Appearance Normal, Appearance Windup)> boxes = [];
+    private readonly Dictionary<string, (Appearance Normal, Appearance Uneasy, Appearance Windup)> boxes = [];
     private readonly Dictionary<ActorId, Body> bodies = [];
     private readonly List<Body> retired = [];
     private readonly List<string> problems = [];
@@ -33,7 +34,13 @@ internal sealed class EnemyView : IDisposable
         this.engine = engine;
         foreach (EnemyKind kind in catalog.Kinds)
         {
-            boxes[kind.Id] = (Box(kind.Look.Color), Box(kind.Look.WindupColor));
+            float[] uneasyRgb =
+            [
+                float.Lerp(kind.Look.Color[0], kind.Look.WindupColor[0], 0.45f),
+                float.Lerp(kind.Look.Color[1], kind.Look.WindupColor[1], 0.45f),
+                float.Lerp(kind.Look.Color[2], kind.Look.WindupColor[2], 0.45f),
+            ];
+            boxes[kind.Id] = (Box(kind.Look.Color), Box(uneasyRgb), Box(kind.Look.WindupColor));
             if (kind.Look.Model is not { } model) continue;
             RenderResource? resource = null;
             try
@@ -74,9 +81,10 @@ internal sealed class EnemyView : IDisposable
             }
             else if (enemy.Alive)
             {
-                (Appearance normal, Appearance windup) = boxes[enemy.Kind.Id];
+                (Appearance normal, Appearance uneasy, Appearance windup) = boxes[enemy.Kind.Id];
                 bool windingUp = enemy.Doing.Is is DoingIs.Warning or DoingIs.Committed;
-                facts.Add(new AppearanceFact(id, false, 0, enemy.Transform, windingUp ? windup : normal, true, RenderLayer.Scene));
+                Appearance box = windingUp ? windup : enemy.Awareness == Awareness.Uneasy ? uneasy : normal;
+                facts.Add(new AppearanceFact(id, false, 0, enemy.Transform, box, true, RenderLayer.Scene));
             }
         }
         return facts;
@@ -140,9 +148,10 @@ internal sealed class EnemyView : IDisposable
     {
         Clear();
         foreach ((RenderResource model, _) in models.Values) model.Dispose();
-        foreach ((Appearance normal, Appearance windup) in boxes.Values)
+        foreach ((Appearance normal, Appearance uneasy, Appearance windup) in boxes.Values)
         {
             normal.Dispose();
+            uneasy.Dispose();
             windup.Dispose();
         }
     }

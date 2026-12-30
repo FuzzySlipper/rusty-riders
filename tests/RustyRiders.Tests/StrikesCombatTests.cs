@@ -637,7 +637,7 @@ public sealed class StrikesCombatTests
                 Guard = new GuardConfig(Rises: 0.10f, Falls: 0.14f, CountsFrom: 0.7f, Covers: 75f, Breath: 100f, CostPerBlow: 20f),
             };
             BodySize shieldedBody = new(0.6f, 2.4f);
-            Enemy shielded = actors.SpawnEnemy(shieldedKind, product.Play.Mechanics, new Vector3(0f, 0f, 2.1f), MathF.PI, EnemyRole.Resident, shieldedBody, settle: true);
+            Enemy shielded = actors.SpawnEnemy(shieldedKind, product.Play.Mechanics, new Vector3(0f, 0f, 2.1f), MathF.PI, EnemyRole.Chaser, shieldedBody, settle: true);
             Assert.NotNull(shielded.Doing.Guard);
             int shieldedHpBefore = shielded.Health;
 
@@ -653,9 +653,8 @@ public sealed class StrikesCombatTests
             Assert.True(enemyRaisedGuard, "Expected configured shielded enemy to raise guard against the player's incoming smash.");
             Assert.Equal(shieldedHpBefore, shielded.Health);
 
-            // Once player steps away out of range and stops attacking, the shielded enemy lowers its guard cleanly.
+            // Once player steps away out of guard range and stops attacking, the shielded enemy lowers its guard cleanly.
             product.Walker.Place(new Vector3(0f, 0f, 11f), yawDegrees: 180f, onFloor: true);
-            shielded.Aware = false;
             for (int i = 0; i < 45; i++)
             {
                 product.Play.Enemies.StepDecisions(Dt);
