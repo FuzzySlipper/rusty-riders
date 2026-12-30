@@ -39,13 +39,14 @@ internal static class Hud
         (string chase, string hostiles) = play.Enemies.Hud();
         (string depth, string bank, string? rift) = run.Hud(walker.Feet);
         PlayerVitals vitals = play.Vitals;
+        System.Numerics.Vector3 location = walker.DisplayLocation;
         List<uint> fields =
         [
             w.Text("titleFont", fonts.TitleUrl),
             w.Text("status", scene.Status),
             w.Text("problems", problems),
-            w.Text("exhibit", rift ?? scene.Describe(walker.Position)),
-            w.Text("position", FormattableString.Invariant($"{(walker.Flying ? "flying" : "walking")} · {walker.Feet.X:0.0}, {walker.Feet.Y:0.0}, {walker.Feet.Z:0.0}")),
+            w.Text("exhibit", rift ?? scene.Describe(walker.ViewPosition)),
+            w.Text("position", FormattableString.Invariant($"{(walker.Flying ? "flying" : "walking")} · {location.X:0.0}, {location.Y:0.0}, {location.Z:0.0}")),
             w.Text("time", DescribeTime(time)),
             w.Flag("held", !time.Goes),
             w.Text("worldTime", FormattableString.Invariant($"{worldSeconds:0.0} s")),

@@ -70,7 +70,7 @@ internal sealed class Walker : IDisposable
         moveRules = new WalkerMoveRules(moveTuning);
         onFoot = new OnFoot(moveTuning, moveRules);
         view = new FirstPersonView(tuning.ToViewTuning());
-        stick = new StickControl();
+        stick = new StickControl(tuning.ToStickTuning());
         barriers = new Barriers(engine.Spatial, scene.Session);
         ground = new WalkGround(barriers);
         flying = new FlyingView(new FlownOver(this), tuning.ToFlyingTuning());
@@ -130,6 +130,10 @@ internal sealed class Walker : IDisposable
     internal float Height => Motion.Stance == CharacterStance.Crouched ? tuning.CrouchedHeight : tuning.Height;
     internal BodySize BodySize => new(tuning.Radius, Height);
     internal Vector3 Feet => Position - Vector3.UnitY * (Height / 2f);
+    /// <summary>Observer world position for scene descriptions (flying eyes while in free flight, body position on foot).</summary>
+    internal Vector3 ViewPosition => Flying ? flying.Eyes : Position;
+    /// <summary>Observer coordinates for HUD display (flying eyes while in free flight, body feet on foot).</summary>
+    internal Vector3 DisplayLocation => Flying ? flying.Eyes : Feet;
     /// <summary>The steady authoritative eye actions aim from: purely visual head bob never alters it.</summary>
     internal Vector3 EyePosition => view.EyesFromCentre(Position, BodySize, Motion.Stance);
     /// <summary>Where the walker looks, as a unit vector (pitch included): the authoritative aim of its actions.</summary>
@@ -194,9 +198,11 @@ internal sealed class Walker : IDisposable
     /// <summary>Consumes one event slice within an update started by <see cref="BeginInput"/>.</summary>
     internal StickFrame ReadInputSlice(ReadOnlySpan<ProductInputEvent> events, bool consumeInterval, bool worldHeld = false)
     {
-        StickFrame frame = stick.Consume(Input, events, consumeInterval, worldHeld: worldHeld);
+        bool fineAim = Input.Controls.Held(RidersControls.FineAim);
+        StickFrame frame = stick.Consume(Input, events, consumeInterval, fineAim: fineAim, worldHeld: worldHeld);
         if (frame.Focus == ControlFocus.ExternalView)
         {
+            flying.Choose(frame.ExternalFrame.SprintHeld ? tuning.FlySprintSpeed : tuning.FlySpeed);
             flying.Fly(Input, frame.ExternalFrame, frame.IntervalConsumed);
             return frame;
         }

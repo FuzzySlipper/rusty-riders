@@ -4,6 +4,7 @@ using Rusty.Engine.FirstPerson;
 using Rusty.Engine.Input;
 using RustyRiders.Game;
 using RustyRiders.Game.Player;
+using RustyRiders.Game.Ui;
 using RustyWorlds.Between;
 using RustyWorlds.Moving;
 using RustyWorlds.Places;
@@ -518,6 +519,236 @@ public sealed class MovingAndRecoveryTests
         });
     }
 
+    [Fact]
+    public void Separate_hand_lens_preserves_held_item_framing_when_world_FOV_changes()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            WalkerTuning tuning = WalkerTuning.Load(engine);
+            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            using TestWalkScene scene = new(engine, [Floor()], spawnFeet: Vector3.Zero);
+            using Walker walker = new(engine, tuning, bobbing, scene);
+            walker.SetFocus(ControlFocus.World);
+
+            ViewLens defaultLens = walker.View.Lens(walker.Input);
+            ViewFraming defaultFraming = walker.View.Framing(walker.Input, depth: 0.5f);
+            Assert.Equal(tuning.FieldOfViewDegrees, defaultLens.WorldFovDegrees, 3);
+            Assert.Equal(tuning.HandFieldOfViewDegrees, defaultLens.HandFovDegrees, 3);
+            Assert.True(defaultLens.HandFovDegrees > 0d);
+
+            walker.Publish(0.0);
+            Assert.Equal(tuning.FieldOfViewDegrees, walker.View.LastSample.Descriptor.Projection.FovYDegrees, 3);
+            Assert.Equal(tuning.HandFieldOfViewDegrees, walker.View.LastSample.Descriptor.ViewmodelFovYDegrees, 3);
+
+            // Change world FOV widely: world projection and WorldHalfHeight/Width update while hand lens and framing stay fixed.
+            walker.View.WorldFovOverride = 100d;
+            ViewLens wideLens = walker.View.Lens(walker.Input);
+            ViewFraming wideFraming = walker.View.Framing(walker.Input, depth: 0.5f);
+            walker.Publish(Step);
+
+            Assert.Equal(100d, wideLens.WorldFovDegrees, 3);
+            Assert.Equal(tuning.HandFieldOfViewDegrees, wideLens.HandFovDegrees, 3);
+            Assert.Equal(100d, walker.View.LastSample.Descriptor.Projection.FovYDegrees, 3);
+            Assert.Equal(tuning.HandFieldOfViewDegrees, walker.View.LastSample.Descriptor.ViewmodelFovYDegrees, 3);
+            Assert.True(wideFraming.WorldHalfHeight > defaultFraming.WorldHalfHeight + 0.1f);
+            Assert.Equal(defaultFraming.HalfHeight, wideFraming.HalfHeight, 5);
+            Assert.Equal(defaultFraming.HalfWidth, wideFraming.HalfWidth, 5);
+
+            // Narrow world FOV via Engine player option too: hand lens still stays invariant.
+            walker.View.WorldFovOverride = null;
+            engine.PlayerOptions.Change(new PlayerOptionChangeRequest("fieldOfView", "60"));
+            walker.ReadInput([], Step);
+            ViewLens narrowLens = walker.View.Lens(walker.Input);
+            ViewFraming narrowFraming = walker.View.Framing(walker.Input, depth: 0.5f);
+            walker.Publish(2 * Step);
+
+            Assert.Equal(60d, narrowLens.WorldFovDegrees, 3);
+            Assert.Equal(tuning.HandFieldOfViewDegrees, narrowLens.HandFovDegrees, 3);
+            Assert.Equal(tuning.HandFieldOfViewDegrees, walker.View.LastSample.Descriptor.ViewmodelFovYDegrees, 3);
+            Assert.True(narrowFraming.WorldHalfHeight < defaultFraming.WorldHalfHeight - 0.05f);
+            Assert.Equal(defaultFraming.HalfHeight, narrowFraming.HalfHeight, 5);
+            Assert.Equal(defaultFraming.HalfWidth, narrowFraming.HalfWidth, 5);
+        });
+    }
+
+    [Fact]
+    public void Inventory_and_sheet_route_through_Screen_focus_and_latch_pushed_stick_until_rest()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            foreach ((KeyboardControl key, ActiveScreen expected, string heldName) in new[]
+            {
+                (KeyboardControl.KeyI, ActiveScreen.Inventory, "inventory"),
+                (KeyboardControl.KeyC, ActiveScreen.Sheet, "sheet"),
+            })
+            {
+                // Open screen: enters ControlFocus.Screen and holds gameplay via PlayTime.Screen.
+                driver.Tick(input: [RidersHost.KeyDown(key), RidersHost.KeyUp(key)]);
+                Assert.Equal(expected, product.OpenScreen);
+                Assert.Equal(ControlFocus.Screen, product.Walker.Focus);
+                Assert.Equal(heldName, product.PlayTime.HeldBy);
+                Assert.Equal(0d, driver.GameplayRate);
+
+                Vector3 feetBefore = product.Walker.Feet;
+                double worldBefore = product.WorldSeconds;
+
+                // Push left stick while browsing the screen: tracked in Screen focus without moving the body.
+                for (int i = 0; i < 4; i++)
+                    driver.Tick(input: RidersHost.ControllerAxis(ControllerAxis.Axis1, -0.9f));
+                Assert.Equal(feetBefore, product.Walker.Feet);
+                Assert.Equal(worldBefore, product.WorldSeconds);
+
+                // Close screen while left stick stays pushed: returns to World with MoveStickLatched (zero ghost walk).
+                driver.Tick(input: [RidersHost.KeyDown(key), RidersHost.KeyUp(key)]);
+                Assert.Equal(ActiveScreen.None, product.OpenScreen);
+                Assert.Equal(ControlFocus.World, product.Walker.Focus);
+                Assert.True(product.Walker.Stick.MoveStickLatched);
+
+                for (int i = 0; i < 5; i++)
+                    driver.Tick(input: RidersHost.ControllerAxis(ControllerAxis.Axis1, -0.9f));
+                Assert.True(product.Walker.Stick.MoveStickLatched);
+                Assert.Equal(0d, driver.GameplayRate);
+                Assert.Equal(feetBefore, product.Walker.Feet);
+                Assert.Equal(worldBefore, product.WorldSeconds);
+
+                // Returning stick to rest clears latch, and a fresh push walks normally.
+                driver.Tick(input: RidersHost.ControllerAxis(ControllerAxis.Axis1, 0f));
+                Assert.False(product.Walker.Stick.MoveStickLatched);
+                driver.Tick(input: RidersHost.ControllerAxis(ControllerAxis.Axis1, -0.9f));
+                for (int i = 0; i < 8; i++) driver.Tick();
+                Assert.True(Vector3.Distance(feetBefore, product.Walker.Feet) > 0.1f);
+                driver.Tick(input: RidersHost.ControllerAxis(ControllerAxis.Axis1, 0f));
+            }
+        });
+    }
+
+    [Fact]
+    public void Stick_fine_look_and_fine_aim_slow_small_stick_turns_without_altering_mouse_deltas()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            WalkerTuning tuning = WalkerTuning.Load(engine);
+            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            using TestWalkScene scene = new(engine, [Floor()], spawnFeet: Vector3.Zero);
+            using Walker walker = new(engine, tuning, bobbing, scene);
+            walker.SetFocus(ControlFocus.World);
+
+            Assert.True(walker.Stick.Tuning.FineLookScale < 1f);
+            Assert.True(walker.Stick.Tuning.FineAimTurnScale < 1f);
+            Assert.False(walker.Stick.Tuning.AssistEnabled);
+
+            // 1. Small right-stick deflection slows strictly below raw unshaped Engine stick look via FineLookScale.
+            StickFrame smallStick = walker.ReadInput([RidersHost.ControllerAxis(ControllerAxis.Axis2, 0.35f)], Step);
+            float rawSmall = MathF.Abs(smallStick.Raw.ControllerLookRadians.X);
+            float shapedSmall = MathF.Abs(smallStick.StickLookRadians.X);
+            Assert.True(rawSmall > 1e-4f);
+            Assert.True(shapedSmall < rawSmall * 0.85f, $"Expected FineLookScale to slow small stick turn: raw={rawSmall:0.0000}, shaped={shapedSmall:0.0000}");
+
+            // 2. Full right-stick deflection reaches full turn rate without attenuation when FineAim is not held.
+            StickFrame fullStick = walker.ReadInput([RidersHost.ControllerAxis(ControllerAxis.Axis2, 1.0f)], Step);
+            float rawFull = MathF.Abs(fullStick.Raw.ControllerLookRadians.X);
+            float shapedFull = MathF.Abs(fullStick.StickLookRadians.X);
+            Assert.Equal(rawFull, shapedFull, 4);
+
+            // 3. Holding FineAim (Button6) slows even full right-stick turns by FineAimTurnScale while leaving mouse PointerDelta untouched.
+            walker.Place(Vector3.Zero, yawDegrees: 0f, onFloor: true);
+            walker.ReadInput([RidersHost.ControllerAxis(ControllerAxis.Axis2, 0f)], Step);
+            StickFrame mouseNormal = walker.ReadInput([RidersHost.PointerDelta(120f, -40f)], Step);
+            float yawAfterMouseNormal = walker.LookState.YawRadians;
+            float pitchAfterMouseNormal = walker.LookState.PitchRadians;
+
+            walker.Place(Vector3.Zero, yawDegrees: 0f, onFloor: true);
+            // Hold Button6 (FineAim) on one update so PlayerControls reports Held(FineAim) == true.
+            walker.ReadInput([RidersHost.ControllerButtonDown(ControllerButton.Button6)], Step);
+            StickFrame fineFullStick = walker.ReadInput([RidersHost.ControllerAxis(ControllerAxis.Axis2, 1.0f)], Step);
+            Assert.InRange(MathF.Abs(fineFullStick.StickLookRadians.X),
+                rawFull * tuning.FineAimTurnScale * 0.95f,
+                rawFull * tuning.FineAimTurnScale * 1.05f);
+
+            // Mouse delta while FineAim is held produces the exact same PointerDelta and look change as without FineAim.
+            walker.Place(Vector3.Zero, yawDegrees: 0f, onFloor: true);
+            walker.ReadInput([RidersHost.ControllerAxis(ControllerAxis.Axis2, 0f)], Step);
+            StickFrame mouseWhileFineAim = walker.ReadInput([RidersHost.PointerDelta(120f, -40f)], Step);
+            Assert.Equal(mouseNormal.PointerDelta, mouseWhileFineAim.PointerDelta);
+            Assert.Equal(yawAfterMouseNormal, walker.LookState.YawRadians, 5);
+            Assert.Equal(pitchAfterMouseNormal, walker.LookState.PitchRadians, 5);
+
+            walker.ReadInput([RidersHost.ControllerButtonUp(ControllerButton.Button6)], Step);
+        });
+    }
+
+    [Fact]
+    public void Free_flight_uses_authored_sprint_speed_and_updates_hud_location_and_exhibit_from_observer()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            WalkerTuning tuning = WalkerTuning.Load(engine);
+            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            using TestWalkScene scene = new(engine, [Floor()], spawnFeet: new(0f, 0f, 0f))
+            {
+                DescribeAt = pos => pos.Z < -8f ? "North Exhibit" : "Start Exhibit",
+            };
+            using Walker walker = new(engine, tuning, bobbing, scene);
+            walker.SetFocus(ControlFocus.World);
+            Assert.Equal("Start Exhibit", scene.Describe(walker.ViewPosition));
+            Assert.Equal(walker.Feet, walker.DisplayLocation);
+
+            // Enter free flight facing -Z.
+            walker.ToggleFlight();
+            walker.SetFocus(ControlFocus.ExternalView);
+            Vector3 takeoffFeet = walker.Feet;
+            Vector3 startEyes = walker.FlyingView.Eyes;
+
+            // Fly forward 30 frames (0.5 s) WITHOUT Shift -> FlySpeed (10 m/s => ~5 m).
+            walker.ReadInput([RidersHost.KeyDown(KeyboardControl.KeyW)], Step);
+            for (int i = 1; i < 30; i++) walker.ReadInput([], Step);
+            float normalDist = Vector3.Distance(startEyes, walker.FlyingView.Eyes);
+            Assert.InRange(normalDist, tuning.FlySpeed * 0.5f * 0.9f, tuning.FlySpeed * 0.5f * 1.1f);
+            Assert.Equal(takeoffFeet, walker.Feet);
+
+            // Fly forward another 30 frames (0.5 s) WITH Shift held -> FlySprintSpeed (30 m/s => ~15 m).
+            Vector3 midEyes = walker.FlyingView.Eyes;
+            walker.ReadInput([RidersHost.KeyDown(KeyboardControl.ShiftLeft)], Step);
+            for (int i = 1; i < 30; i++) walker.ReadInput([], Step);
+            float sprintDist = Vector3.Distance(midEyes, walker.FlyingView.Eyes);
+            Assert.InRange(sprintDist, tuning.FlySprintSpeed * 0.5f * 0.9f, tuning.FlySprintSpeed * 0.5f * 1.1f);
+            Assert.True(sprintDist > normalDist * 2.5f, $"Expected sprint flight ({sprintDist:0.00} m) to be ~3x normal ({normalDist:0.00} m).");
+
+            // Observer location & exhibit lookup follow FlyingView.Eyes while body feet remain at takeoff.
+            Assert.Equal(walker.FlyingView.Eyes, walker.ViewPosition);
+            Assert.Equal(walker.FlyingView.Eyes, walker.DisplayLocation);
+            Assert.Equal("North Exhibit", scene.Describe(walker.ViewPosition));
+            Assert.Equal("Start Exhibit", scene.Describe(walker.Position));
+            Assert.Equal(takeoffFeet, walker.Feet);
+
+            // Releasing Shift returns flight speed to FlySpeed immediately.
+            Vector3 afterSprintEyes = walker.FlyingView.Eyes;
+            walker.ReadInput([RidersHost.KeyUp(KeyboardControl.ShiftLeft)], Step);
+            for (int i = 1; i < 30; i++) walker.ReadInput([], Step);
+            float resumedNormalDist = Vector3.Distance(afterSprintEyes, walker.FlyingView.Eyes);
+            Assert.InRange(resumedNormalDist, tuning.FlySpeed * 0.5f * 0.9f, tuning.FlySpeed * 0.5f * 1.1f);
+
+            // Verify Hud.Create uses observer ViewPosition & DisplayLocation while flying.
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            using UiFonts fonts = new(engine);
+            UiValue hudValue = Hud.Create(scene, walker, product.PlayTime, 0d, product.Play, product.Run, fonts,
+                new MenuFacts(false, true, "gallery", false));
+            string hudText = System.Text.Encoding.UTF8.GetString(hudValue.Utf8.Span);
+            Assert.Contains("North Exhibit", hudText, StringComparison.Ordinal);
+            Assert.Contains(FormattableString.Invariant($"flying · {walker.FlyingView.Eyes.X:0.0}, {walker.FlyingView.Eyes.Y:0.0}, {walker.FlyingView.Eyes.Z:0.0}"), hudText, StringComparison.Ordinal);
+        });
+    }
+
     private static (Vector3 Min, Vector3 Max) Floor() => (new(-30f, -1f, -30f), new(30f, 0f, 30f));
 
     private sealed class TestWalkScene : IWalkScene
@@ -538,7 +769,8 @@ public sealed class MovingAndRecoveryTests
         public float SpawnYawDegrees { get; }
         public string Status => "test";
         public IReadOnlyList<string> Problems => [];
-        public string Describe(Vector3 position) => "";
+        internal Func<Vector3, string>? DescribeAt { get; init; }
+        public string Describe(Vector3 position) => DescribeAt?.Invoke(position) ?? "";
         public IEnumerable<AppearanceFact> Facts => [];
         public void Animate(double worldSeconds) { }
 

@@ -12,5 +12,9 @@
   "flySpeed": 10,
   "flySprintSpeed": 30,
   "fieldOfViewDegrees": 75,
-  "farPlane": 400
+  "handFieldOfViewDegrees": 75,
+  "farPlane": 400,
+  "fineLookScale": 0.45,
+  "fineLookThresholdRadiansPerSecond": 0.9,
+  "fineAimTurnScale": 0.45
 }

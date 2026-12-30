@@ -25,6 +25,7 @@ internal static class RidersControls
 
     internal static readonly InputAction
         Attack = new("attack", "Attack", PointerButton.Primary, ControllerButton.Button7) { Group = "Combat", Sets = [PlaySet] },
+        FineAim = new("fine-aim", "Fine aim", default, ControllerButton.Button6) { Group = "Combat", Sets = [PlaySet] },
         Reload = new("reload", "Reload", KeyboardControl.KeyR, ControllerButton.Button3) { Group = "Combat", Sets = [PlaySet] },
         Use = new("use", "Use", KeyboardControl.KeyE, ControllerButton.Button2) { Group = "World", Sets = [PlaySet] },
         UseConsumable = new("use-consumable", "Use consumable", KeyboardControl.KeyQ, ControllerButton.Button4) { Group = "Combat", Sets = [PlaySet] },
@@ -56,7 +57,7 @@ internal static class RidersControls
     /// <summary>Every product-declared action, registered once beside <see cref="FpsInput"/>'s movement/stance actions.</summary>
     internal static readonly InputAction[] All =
     [
-        Attack, Reload, Use, UseConsumable,
+        Attack, FineAim, Reload, Use, UseConsumable,
         .. WeaponSlots, PreviousWeapon, NextWeapon,
         Wait, Inventory, Sheet, Menu,
         ToggleFlight, Restart,
