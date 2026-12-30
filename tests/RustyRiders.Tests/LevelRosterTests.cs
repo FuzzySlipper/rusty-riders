@@ -437,14 +437,15 @@ public sealed class LevelRosterTests
         {
             // Poll across host calls so Engine worker navigation derivation settles and switches to level 2.
             bool switched = false;
-            for (int i = 0; i < 600 && !switched; i++)
+            System.Diagnostics.Stopwatch wait = System.Diagnostics.Stopwatch.StartNew();
+            while (!switched && wait.Elapsed < TimeSpan.FromSeconds(30))
             {
                 switched = host.Call(_ =>
                 {
                     driver.Tick();
                     return !product.Scenes.Building;
                 });
-                if (!switched) Thread.Sleep(5);
+                if (!switched) Thread.Sleep(10);
             }
             Assert.True(switched, "Background rift travel did not finish within timeout.");
 

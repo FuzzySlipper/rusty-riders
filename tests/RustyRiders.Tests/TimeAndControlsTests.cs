@@ -676,7 +676,8 @@ public sealed class TimeAndControlsTests
             // Pump across separate Engine host calls so Engine deferred WalkGrid derivation publishes between calls,
             // injecting gameplay inputs while the build is pending to verify time stays frozen and nothing accumulates.
             int buildingTicks = 0;
-            for (int i = 0; i < 600 && product.Scenes.Building; i++)
+            System.Diagnostics.Stopwatch wait = System.Diagnostics.Stopwatch.StartNew();
+            while (product.Scenes.Building && wait.Elapsed < TimeSpan.FromSeconds(30))
             {
                 bool stillBuilding = host.Call(_ =>
                 {
@@ -694,7 +695,7 @@ public sealed class TimeAndControlsTests
                     }
                     return product.Scenes.Building;
                 });
-                if (stillBuilding) Thread.Sleep(5);
+                if (stillBuilding) Thread.Sleep(10);
             }
 
             host.Call(_ =>

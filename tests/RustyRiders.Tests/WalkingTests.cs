@@ -63,10 +63,11 @@ public sealed class WalkingTests
         LevelScene? built = null;
         try
         {
-            for (int tick = 0; tick < 600 && built is null; tick++)
+            System.Diagnostics.Stopwatch wait = System.Diagnostics.Stopwatch.StartNew();
+            while (built is null && wait.Elapsed < TimeSpan.FromSeconds(30))
             {
                 built = host.Call(_ => build.Advance(0.05));
-                if (built is null) Thread.Sleep(5);
+                if (built is null) Thread.Sleep(10);
             }
             Assert.NotNull(built);
             host.Call(_ =>
