@@ -113,17 +113,17 @@ internal static class HeldTunables
         List<Tunable> swaying =
         [
             new(new("sway.blend", "blend seconds", TunableKind.Slider, .02f, 1, .01f, swayTuning.BlendSeconds) { Source = new(BodyMotionDefinition.Path, "/heldSway/blendSeconds") },
-                v => swayTuning.BlendSeconds = v),
+                v => { swayTuning.BlendSeconds = v; publish(); }),
             new(new("sway.acting", "kept under an action", TunableKind.Slider, 0, 1, .05f, swayTuning.Acting) { Source = new(BodyMotionDefinition.Path, "/heldSway/acting") },
-                v => swayTuning.Acting = v)
+                v => { swayTuning.Acting = v; publish(); })
         ];
         foreach (var (state, loop) in motion.Loops?.Named ?? [])
         {
             string pointer = $"{motionPointer}/loops/{state}";
             swaying.Add(new(new($"sway.{state}.scale", $"{state} size", TunableKind.Slider, 0, 3, .05f, loop.Scale) { Source = new(HeldMotionCatalog.Path, $"{pointer}/scale") },
-                v => loop.Scale = v));
+                v => { loop.Scale = v; publish(); }));
             swaying.Add(new(new($"sway.{state}.cycle", $"{state} cycle ({(state == "idle" ? "s" : "m")})", TunableKind.Slider, .2f, 40, .1f, loop.Cycle)
-                { Source = new(HeldMotionCatalog.Path, $"{pointer}/cycle") }, v => loop.Cycle = v));
+                { Source = new(HeldMotionCatalog.Path, $"{pointer}/cycle") }, v => { loop.Cycle = v; publish(); }));
         }
         groups.Add(new($"sway.{model.Motion}", $"Sway · {model.Motion}", swaying) { File = HeldMotionCatalog.Path });
 

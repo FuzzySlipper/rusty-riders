@@ -136,8 +136,10 @@ internal sealed record HeldCatalog(HeldLookDefinition[] Looks)
                 foreach (string gone in live.Poses.Keys.Except(motion.Poses.Keys).ToArray()) live.Poses.Remove(gone);
                 live.Tracks.Clear();
                 foreach (var (track, keys) in motion.Tracks) live.Tracks[track] = keys;
-                // Loops and transitions follow the file (the poses dictionary, shared, keeps its identity).
-                Motion.Motions[id] = live with { Loops = motion.Loops, Equip = motion.Equip, Unequip = motion.Unequip };
+                // Loops mutate in place when key counts match so BodyMotion and Workbench sliders stay on the same
+                // HeldLoop references and keep exact gait phase; structural additions/resizes swap cleanly.
+                HeldLoops? mergedLoops = MergeLoopsInPlace(live.Loops, motion.Loops);
+                Motion.Motions[id] = live with { Loops = mergedLoops, Equip = motion.Equip, Unequip = motion.Unequip };
             }
         }
         if (changed.Contains(ArmsDefinition.Path)) Arms.Take(fresh.Arms);
@@ -154,6 +156,36 @@ internal sealed record HeldCatalog(HeldLookDefinition[] Looks)
         }
         foreach (HeldLookDefinition look in Looks) Seat(look);
         return [.. needRestart];
+    }
+
+    // Copies reloaded loop settings and key values into existing HeldLoop instances when shapes match so active
+    // BodyMotion instances preserve exact gait phase without recreating their loops.
+    private static HeldLoops? MergeLoopsInPlace(HeldLoops? live, HeldLoops? fresh)
+    {
+        if (live is null || fresh is null) return fresh;
+        HeldLoop? idle = MergeLoop(live.Idle, fresh.Idle, out bool idleChanged);
+        HeldLoop? walk = MergeLoop(live.Walk, fresh.Walk, out bool walkChanged);
+        HeldLoop? sprint = MergeLoop(live.Sprint, fresh.Sprint, out bool sprintChanged);
+        return idleChanged || walkChanged || sprintChanged ? new HeldLoops(idle, walk, sprint) : live;
+    }
+
+    private static HeldLoop? MergeLoop(HeldLoop? live, HeldLoop? fresh, out bool replaced)
+    {
+        if (live is null || fresh is null)
+        {
+            replaced = (live is not null) != (fresh is not null);
+            return fresh;
+        }
+        if (live.Keys.Length != fresh.Keys.Length)
+        {
+            replaced = true;
+            return fresh;
+        }
+        live.Cycle = fresh.Cycle;
+        live.Scale = fresh.Scale;
+        Array.Copy(fresh.Keys, live.Keys, fresh.Keys.Length);
+        replaced = false;
+        return live;
     }
 
     // What a look draws and what it refers to, beyond the placement values a reload takes.

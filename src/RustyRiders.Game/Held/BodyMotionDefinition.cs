@@ -51,17 +51,19 @@ internal sealed record BodyMotionDefinition(
         HitstopScale = Amounts.HitstopScale,
     };
 
-    internal BodyMotionTuning ToTuning() => new()
+    internal BodyMotionTuning ToTuning(HeldLoops? loops = null) => new()
     {
         HeadBob = HeadBob,
         HeldSway = HeldSway,
+        WalkLoops = loops is not null ? new HeldLoops(Idle: null, Walk: loops.Walk, Sprint: loops.Sprint) : BodyMotionTuning.DefaultWalkLoops(),
+        IdleLoops = loops is not null ? new HeldLoops(Idle: loops.Idle, Walk: null, Sprint: null) : BodyMotionTuning.DefaultIdleLoops(),
         HitstopSlowSpeed = Hitstop.SlowSpeed,
         LightHitstopSeconds = Hitstop.LightSeconds,
         HeavyHitstopSeconds = Hitstop.HeavySeconds,
         MaxHitstopSeconds = Hitstop.MaxSeconds,
     };
 
-    internal BodyMotion Create() => new(ToTuning(), ToMotionAmounts());
+    internal BodyMotion Create(HeldLoops? loops = null) => new(ToTuning(loops), ToMotionAmounts());
 
     /// <summary>
     /// Applies live-reloaded values in place (updating <see cref="HeldSway"/>, <see cref="Amounts"/>, and

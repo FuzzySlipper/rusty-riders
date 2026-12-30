@@ -1,5 +1,6 @@
 using System.Numerics;
 using Rusty.Engine;
+using Rusty.Engine.FirstPerson;
 using Rusty.Engine.Input;
 using RustyRiders.Game.Actors;
 using RustyRiders.Game.Held;
@@ -39,7 +40,11 @@ internal sealed class Walker : IDisposable
     private readonly FlyingView flying;
     private readonly BodyRecovery recovery;
     private readonly Camera camera;
+    private readonly Dictionary<string, BodyMotion> motionFamilies = new(StringComparer.Ordinal);
+    private BodyMotion defaultMotion;
     private BodyMotion bodyMotion;
+    private MotionAmounts lastSyncedAmounts = MotionAmounts.None;
+    private string activeMotionId = "";
     private IWalkScene scene;
     private LevelRoster? actors;
     private Barriers barriers;
@@ -52,7 +57,10 @@ internal sealed class Walker : IDisposable
         this.engine = engine;
         this.tuning = tuning;
         this.scene = scene;
-        bodyMotion = motion.Create();
+        defaultMotion = motion.Create();
+        bodyMotion = defaultMotion;
+        lastSyncedAmounts = defaultMotion.Amounts;
+        motionFamilies[""] = defaultMotion;
 
         CharacterControllerConfig standard = engine.Spatial.DefaultCharacterControllerConfig();
         baseline = standard with
@@ -160,11 +168,76 @@ internal sealed class Walker : IDisposable
         }
     }
 
-    /// <summary>Rebinds <see cref="BodyMotion"/> to share the live-reloaded <see cref="BodyMotionDefinition"/> owned by <see cref="HeldCatalog"/>.</summary>
-    internal void BindBodyMotion(BodyMotionDefinition definition) => bodyMotion = definition.Create();
+    /// <summary>Rebinds <see cref="BodyMotion"/> families to share the live-reloaded <see cref="BodyMotionDefinition"/> and authored motion loops owned by <see cref="HeldCatalog"/>.</summary>
+    internal void BindBodyMotion(BodyMotionDefinition definition, HeldMotionCatalog? motions = null)
+    {
+        motionFamilies.Clear();
+        defaultMotion = definition.Create();
+        lastSyncedAmounts = defaultMotion.Amounts;
+        motionFamilies[""] = defaultMotion;
+        if (motions is not null)
+        {
+            foreach ((string id, HeldMotion heldMotion) in motions.Motions)
+                if (heldMotion.Loops is { } loops)
+                    motionFamilies[id] = definition.Create(loops);
+        }
+        bodyMotion = motionFamilies.GetValueOrDefault(activeMotionId, defaultMotion);
+    }
 
-    /// <summary>Applies live-reloaded <see cref="BodyMotionDefinition"/> amounts in place.</summary>
-    internal void RefreshBodyMotion(BodyMotionDefinition definition) => bodyMotion.Amounts = definition.ToMotionAmounts();
+    /// <summary>Switches the active <see cref="BodyMotion"/> to the shown look's motion family (preserving shared gait phase across all families).</summary>
+    internal void SelectMotionFamily(string? motionId)
+    {
+        SyncMotionAmounts();
+        activeMotionId = motionId ?? "";
+        bodyMotion = motionFamilies.GetValueOrDefault(activeMotionId, defaultMotion);
+    }
+
+    /// <summary>Applies live-reloaded <see cref="BodyMotionDefinition"/> amounts and any structurally replaced <see cref="HeldLoops"/> in place.</summary>
+    internal void RefreshBodyMotion(BodyMotionDefinition definition, HeldMotionCatalog? motions = null)
+    {
+        MotionAmounts amounts = definition.ToMotionAmounts();
+        lastSyncedAmounts = amounts;
+        foreach (BodyMotion family in motionFamilies.Values)
+            family.Amounts = amounts;
+
+        if (motions is null) return;
+        float sharedGait = bodyMotion.GaitDistance;
+        foreach ((string id, HeldMotion heldMotion) in motions.Motions)
+        {
+            if (heldMotion.Loops is not { } loops)
+            {
+                motionFamilies.Remove(id);
+                continue;
+            }
+            if (motionFamilies.TryGetValue(id, out BodyMotion? existing)
+                && ReferenceEquals(existing.Tuning.WalkLoops.Walk, loops.Walk)
+                && ReferenceEquals(existing.Tuning.WalkLoops.Sprint, loops.Sprint)
+                && ReferenceEquals(existing.Tuning.IdleLoops.Idle, loops.Idle))
+            {
+                continue;
+            }
+            BodyMotion rebuilt = definition.Create(loops);
+            rebuilt.Amounts = amounts;
+            SyncGaitDistance(rebuilt, sharedGait);
+            motionFamilies[id] = rebuilt;
+        }
+        bodyMotion = motionFamilies.GetValueOrDefault(activeMotionId, defaultMotion);
+    }
+
+    /// <summary>Triggers a resolved combat <see cref="BlowCue"/> across all lockstepped motion families.</summary>
+    internal void TriggerMotion(in BlowCue cue)
+    {
+        SyncMotionAmounts();
+        foreach (BodyMotion family in motionFamilies.Values)
+            family.Trigger(in cue);
+    }
+
+    /// <summary>Cuts gait, landing dip and blow springs cleanly across all motion families on discontinuities.</summary>
+    internal void CutMotion()
+    {
+        foreach (BodyMotion family in motionFamilies.Values)
+            family.Cut();
+    }
 
     /// <summary>Updates <see cref="StickControl"/> focus ownership and live control sets.</summary>
     internal void SetFocus(ControlFocus focus, Presses? presses = null, string? ownerName = null)
@@ -246,7 +319,7 @@ internal sealed class Walker : IDisposable
             flying.Lift();
         jumpPending = false;
         onFoot.ReleaseInput();
-        bodyMotion.Cut();
+        CutMotion();
         view.Cut();
     }
 
@@ -316,7 +389,7 @@ internal sealed class Walker : IDisposable
             {
                 Motion = result.Motion;
                 Position = recovered.Feet + Vector3.UnitY * (Height / 2f + baseline.Shape.ContactSkin);
-                bodyMotion.Cut();
+                CutMotion();
                 view.Cut();
                 SyncActors();
             }
@@ -330,52 +403,12 @@ internal sealed class Walker : IDisposable
         Motion = step.Motion;
         view.Advance(delta);
         ActionCalm effectiveCalm = calm with { Crouched = calm.Crouched || step.Stance == CharacterStance.Crouched };
-        bodyMotion.Step(in step, tuning.Speed, tuning.SprintSpeed, delta, in effectiveCalm);
+        SyncMotionAmounts();
+        foreach (BodyMotion family in motionFamilies.Values)
+            family.Step(in step, tuning.Speed, tuning.SprintSpeed, delta, in effectiveCalm);
 
         recovery.NoteHealthy(new Spot(ScenePlace, Feet, view.Look.YawRadians), BodySize, Motion.Stance, Motion.Grounded);
         SyncActors();
-    }
-
-    /// <summary>
-    /// Applies a same-step combat blow push (<see cref="Doing.Goes"/>) through <see cref="OnFoot"/> without advancing
-    /// <see cref="BodyMotion"/> a second time (shoves earn zero gait and must not decay freshly triggered hitstop).
-    /// </summary>
-    internal void ApplyShove(Vector3 shove, float delta)
-    {
-        if (Flying || shove.LengthSquared() <= 1e-8f || delta <= 0f) return;
-        moveRules.MovementScale = 0f;
-        CharacterMotion before = Motion;
-        MovePlan plan = onFoot.Prepare(baseline, before, Vector2.Zero, SurfaceGrip.Normal, delta, shove: shove);
-        try
-        {
-            CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(
-                scene.Session,
-                Position,
-                before,
-                default,
-                ReadOnlyMemory<CharacterObstacle>.Empty,
-                ReadOnlyMemory<CharacterMeshInstance>.Empty,
-                plan.Config,
-                new CharacterControllerCommand(
-                    default,
-                    Vector2.Zero,
-                    view.Look.YawRadians,
-                    false,
-                    false,
-                    plan.CrouchRequested,
-                    plan.ExternalVelocity,
-                    plan.ExternalImpulse,
-                    delta,
-                    ++commandSequence)));
-            MoveStep step = onFoot.Settle(plan, before, receipt, delta);
-            Position = receipt.Transform.Translation;
-            Motion = step.Motion;
-            SyncActors();
-        }
-        catch (EngineCallException failure) when (BodyRecovery.IsUnresolvedPenetration(failure))
-        {
-            // Next regular Step recovers cleanly if a shove wedged against geometry.
-        }
     }
 
     /// <summary>Binds the active scene's <see cref="LevelRoster"/> so player transforms stay synced and <see cref="Barriers"/> is shared.</summary>
@@ -474,7 +507,48 @@ internal sealed class Walker : IDisposable
     }
 
     // A placement, not a move: gait, landing dip and blow impulses cut cleanly to rest (cut is emitted by FirstPersonView).
-    private void Stood() => bodyMotion.Cut();
+    private void Stood() => CutMotion();
+
+    private void SyncMotionAmounts()
+    {
+        MotionAmounts desired = bodyMotion.Amounts;
+        if (desired == lastSyncedAmounts)
+        {
+            foreach (BodyMotion family in motionFamilies.Values)
+            {
+                if (family.Amounts != lastSyncedAmounts)
+                {
+                    desired = family.Amounts;
+                    break;
+                }
+            }
+        }
+        if (desired == lastSyncedAmounts) return;
+        lastSyncedAmounts = desired;
+        foreach (BodyMotion family in motionFamilies.Values)
+            family.Amounts = desired;
+    }
+
+    private void SyncGaitDistance(BodyMotion target, float gaitDistance)
+    {
+        if (gaitDistance <= 0f) return;
+        float maxStride = MathF.Max(0.25f, target.Tuning.HeldSway.LongestStride * 0.9f);
+        float remaining = gaitDistance;
+        while (remaining > 1e-5f)
+        {
+            float chunk = MathF.Min(remaining, maxStride);
+            float dt = chunk / MathF.Max(0.1f, tuning.Speed);
+            MoveStep synthetic = new()
+            {
+                Grounded = true,
+                Travelled = chunk,
+                Speed = tuning.Speed,
+                Stance = CharacterStance.Standing,
+            };
+            target.Step(in synthetic, tuning.Speed, tuning.SprintSpeed, dt);
+            remaining -= chunk;
+        }
+    }
 
     private void SyncActors() => actors?.SyncPlayer(Feet, view.Look.YawRadians, BodySize);
 

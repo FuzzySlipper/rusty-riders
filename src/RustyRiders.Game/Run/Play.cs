@@ -266,7 +266,7 @@ internal sealed class Play : IDisposable
         return notice;
     }
 
-    /// <summary>One world step: player movement and <see cref="RustyWorlds.Holding.BodyMotion"/>, awake effects, <see cref="RustyWorlds.Holding.HeldHands"/>, enemy decisions, unified <see cref="CombatStrikes"/> step, range physics, and roster settle. Returns whether the player fell.</summary>
+    /// <summary>One world step: awake effects, <see cref="RustyWorlds.Holding.HeldHands"/>, enemy decisions, unified <see cref="CombatStrikes"/> step, single player character &amp; <see cref="RustyWorlds.Holding.BodyMotion"/> step, buffered blow cues, range physics, and roster settle. Returns whether the player fell.</summary>
     internal bool Step(float seconds, FpsInputFrame frame, bool jump)
     {
         if (useRemaining > 0f)
@@ -275,14 +275,8 @@ internal sealed class Play : IDisposable
             if (useRemaining <= UseDue) useRemaining = 0f;
         }
 
-        // Step OnFoot + BodyMotion before HeldHands and Strikes so newly triggered impact hitstop takes effect on
-        // PlayTime.Rate at the end of this step instead of decaying immediately within the same step.
-        walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet), push: Combat.TakePush(),
-            calm: Combat.CurrentCalm(Using, walker.OnFoot.Crouched));
-
         if (actors is not null)
         {
-            actors.SyncPlayer(walker.Feet, walker.LookState.YawRadians, walker.BodySize);
             actors.AdvanceEffects(seconds);
             actors.CheckVitals();
         }
@@ -291,22 +285,34 @@ internal sealed class Play : IDisposable
             Vitals.Step(seconds);
         }
 
-        Combat.SyncAim();
-        Combat.StepHands(seconds);
-        Enemies.StepDecisions(seconds);
-        strikes?.Step(seconds);
-        Combat.StepHeld(seconds);
-        Enemies.StepBodies(seconds);
+        // Step HeldHands before Strikes so active Doing phases bound lowering and reload work. Buffer resolved BlowCues
+        // until after the single Walker.Step below so combat shoves combine into one character physics step (preserving
+        // landings and single gravity) while freshly triggered impact hitstop takes effect untouched on PlayTime.Rate.
+        Combat.BeginStepCues();
+        try
+        {
+            Combat.SyncAim();
+            Combat.StepHands(seconds);
+            Enemies.StepDecisions(seconds);
+            strikes?.Step(seconds);
+            Combat.StepHeld(seconds);
+            Enemies.StepBodies(seconds);
+        }
+        catch
+        {
+            Combat.FlushStepCues();
+            throw;
+        }
+
+        walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet), push: Combat.TakePush(),
+            calm: Combat.CurrentCalm(Using, walker.OnFoot.Crouched));
+        Combat.FlushStepCues();
 
         if (range is { } r)
         {
             r.Step(seconds);
             r.SetTargetCount(Enemies.AliveCount);
         }
-
-        Vector3 blowPush = Combat.TakePush();
-        if (blowPush.LengthSquared() > 1e-8f)
-            walker.ApplyShove(blowPush, seconds);
 
         actors?.FinishStep(seconds);
         return Defeated;

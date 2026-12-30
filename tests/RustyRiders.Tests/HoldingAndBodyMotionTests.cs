@@ -1,11 +1,13 @@
 using System.Numerics;
 using Rusty.Engine;
+using Rusty.Engine.Debugging;
 using Rusty.Engine.FirstPerson;
 using Rusty.Engine.Input;
 using RustyRiders.Game;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Actors;
 using RustyRiders.Game.Combat;
+using RustyRiders.Game.Developer.Workbench;
 using RustyRiders.Game.Enemies;
 using RustyRiders.Game.Held;
 using RustyRiders.Game.Input;
@@ -532,6 +534,203 @@ public sealed class HoldingAndBodyMotionTests
                 BodyMotionDefinition.Path,
             });
             Assert.Empty(problems);
+        });
+    }
+
+    [Fact]
+    public void Workbench_sway_controls_and_motion_reload_change_BodyMotion_at_the_same_gait_phase()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyK), RidersHost.KeyUp(KeyboardControl.KeyK)]);
+            PlayerCombat combat = product.Play.Combat;
+            Walker walker = product.Walker;
+            HeldCatalog held = combat.View.Catalog;
+
+            // Equip rift-blade (motion family "sns"), isolate walk sway (IdleBreath = 0), and walk mid-stride.
+            int bladeIndex = product.Play.Inventory.Weapons.ToList().FindIndex(w => w.Id == "rift-blade");
+            combat.Equip(bladeIndex);
+            walker.Place(new Vector3(0f, 0f, 8f), yawDegrees: 0f, onFloor: true);
+            walker.BodyMotion.Amounts = walker.BodyMotion.Amounts with { IdleBreath = 0f, HandSway = 1f };
+
+            driver.Tick(input: RidersHost.KeyDown(KeyboardControl.KeyW));
+            for (int i = 0; i < 30; i++) driver.Tick();
+            driver.Tick(input: RidersHost.KeyUp(KeyboardControl.KeyW));
+
+            float gaitAtSample = walker.BodyMotion.GaitDistance;
+            Assert.True(gaitAtSample > 1f, $"Expected deliberate grounded walk gait, got {gaitAtSample:0.000} m.");
+            HandOffset baseline = walker.BodyMotion.RightHand;
+            Assert.True(baseline.Position.Length() > 1e-4f || baseline.Rotation.Length() > 1e-3f,
+                $"Expected authored sns walk loop to produce non-zero hand sway, got {baseline}.");
+
+            // 1. Workbench sway sliders: setting walk size to 0 zeros walk sway at the exact same gait phase.
+            var groups = HeldTunables.For(held, "rift-blade", combat.Action("blade-slash")!, -1, () => { });
+            Tunable walkScale = groups.SelectMany(g => g.Tunables).First(t => t.Control.Id == "sway.walk.scale");
+            Tunable walkCycle = groups.SelectMany(g => g.Tunables).First(t => t.Control.Id == "sway.walk.cycle");
+
+            walkScale.Set(0f);
+            Assert.Equal(gaitAtSample, walker.BodyMotion.GaitDistance);
+            Assert.Equal(HandOffset.None, walker.BodyMotion.RightHand);
+
+            // Restoring walk size and changing walk cycle shifts the sampled offset at the exact same gait phase.
+            walkScale.Set(1.5f);
+            HandOffset scaled = walker.BodyMotion.RightHand;
+            Assert.Equal(gaitAtSample, walker.BodyMotion.GaitDistance);
+            Assert.True(scaled.Position.Length() > baseline.Position.Length() * 1.2f,
+                $"Expected walk scale slider (1.5) to amplify sway ({baseline.Position.Length():0.0000} -> {scaled.Position.Length():0.0000}).");
+
+            float originalCycle = walkCycle.Control.Value;
+            walkCycle.Set(originalCycle * 0.5f);
+            HandOffset cycled = walker.BodyMotion.RightHand;
+            Assert.Equal(gaitAtSample, walker.BodyMotion.GaitDistance);
+            Assert.NotEqual(scaled, cycled);
+
+            // 2. Live reload of held/motion.json mutates live loops in place and updates BodyMotion at the same gait phase.
+            HeldCatalog fresh = HeldCatalog.Load(engine);
+            fresh.Motion.Motions["sns"].Loops!.Walk!.Scale = 0.25f;
+            fresh.Motion.Motions["sns"].Loops!.Walk!.Cycle = originalCycle;
+            string[] problems = held.Refresh(fresh, new HashSet<string>(StringComparer.Ordinal) { HeldMotionCatalog.Path });
+            Assert.Empty(problems);
+            walker.RefreshBodyMotion(held.BodyMotion, held.Motion);
+
+            HandOffset reloaded = walker.BodyMotion.RightHand;
+            Assert.Equal(gaitAtSample, walker.BodyMotion.GaitDistance);
+            Assert.NotEqual(cycled, reloaded);
+            Assert.True(reloaded.Position.Length() < baseline.Position.Length() * 0.4f,
+                $"Expected live reload (scale 0.25) to reduce sway ({baseline.Position.Length():0.0000} -> {reloaded.Position.Length():0.0000}).");
+        });
+    }
+
+    [Fact]
+    public void Airborne_combat_shove_uses_one_character_step_and_preserves_landing_dip()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyK), RidersHost.KeyUp(KeyboardControl.KeyK)]);
+            LevelRoster actors = product.Play.Actors!;
+            Walker walker = product.Walker;
+            foreach (Enemy wanderer in product.Play.Enemies.Roster.ToArray())
+                actors.RemoveActor(wanderer.ActorId, "test-clear");
+            actors.Settle();
+
+            // First measure pure single-step free-fall vertical displacement from height 2.5 m (well clear of floor).
+            walker.Place(new Vector3(0f, 2.5f, 4f), yawDegrees: 0f, onFloor: false);
+            driver.Tick(); // establish falling velocity
+            float yBeforePure = walker.Feet.Y;
+            float vyBeforePure = walker.Motion.ControlledVelocity.Y;
+            driver.Tick();
+            float pureDrop = yBeforePure - walker.Feet.Y;
+            float pureVyDelta = vyBeforePure - walker.Motion.ControlledVelocity.Y;
+
+            // Now repeat from the same airborne state with an active combat shove (Doing.Takes) during Play.Step:
+            // vertical drop & gravity delta must match a single character step (NOT 2x!).
+            walker.Place(new Vector3(0f, 2.5f, 4f), yawDegrees: 0f, onFloor: false);
+            driver.Tick();
+            float yBeforeShove = walker.Feet.Y;
+            float xBeforeShove = walker.Feet.X;
+            float vyBeforeShove = walker.Motion.ControlledVelocity.Y;
+            actors.PlayerDoing.Takes(HitDoes.Flinch, new Vector3(1.2f, 0f, 0f), RiderActor.PlayerReels);
+            driver.Tick();
+            float shovedDrop = yBeforeShove - walker.Feet.Y;
+            float shovedVyDelta = vyBeforeShove - walker.Motion.ControlledVelocity.Y;
+            Assert.True(MathF.Abs(shovedDrop - pureDrop) < 0.02f,
+                $"Airborne combat shove advanced vertical drop abnormally: pure={pureDrop:0.0000} m vs shoved={shovedDrop:0.0000} m.");
+            Assert.True(MathF.Abs(shovedVyDelta - pureVyDelta) < 0.05f,
+                $"Airborne combat shove applied extra gravity: pure dVy={pureVyDelta:0.000} vs shoved dVy={shovedVyDelta:0.000}.");
+            Assert.True(walker.Feet.X > xBeforeShove + 0.03f,
+                $"Expected horizontal combat shove to displace player on the same step (x: {xBeforeShove:0.000} -> {walker.Feet.X:0.000}).");
+
+            // Drop from 1.6 m so the player falls fast (> Softest=3.0 m/s) and takes a combat shove on the exact steps approaching the floor:
+            // landing must be preserved with exactly one BodyMotion landing dip!
+            walker.Place(new Vector3(0f, 1.6f, 4f), yawDegrees: 0f, onFloor: false);
+            long landingsBefore = walker.BodyMotion.LandingCount;
+            bool landed = false;
+            int ticksSinceLanding = 0;
+            float minEyeDipY = 0f;
+            for (int i = 0; i < 80; i++)
+            {
+                if (!walker.Motion.Grounded && walker.Feet.Y < 0.35f)
+                    actors.PlayerDoing.Takes(HitDoes.Flinch, new Vector3(0.6f, 0f, 0f), RiderActor.PlayerReels);
+                // Once grounded in waiting-world mode, hold T (wait) so world time advances through the landing dip curve.
+                driver.Tick(input: landed ? [RidersHost.KeyDown(KeyboardControl.KeyT), RidersHost.KeyUp(KeyboardControl.KeyT)] : []);
+                if (walker.LastStep.Landed) landed = true;
+                if (walker.BodyMotion.LandingCount > landingsBefore)
+                    minEyeDipY = MathF.Min(minEyeDipY, walker.BodyMotion.ViewOffset.LocalPosition.Y);
+                if (landed && ++ticksSinceLanding >= 12) break;
+            }
+            Assert.True(landed, "Expected player to land on the floor while taking an airborne shove.");
+            Assert.Equal(landingsBefore + 1, walker.BodyMotion.LandingCount);
+            Assert.True(minEyeDipY < -0.002f, $"Expected preserved landing dip on BodyMotion.ViewOffset, got minY={minEyeDipY:0.0000}.");
+        });
+    }
+
+    [Fact]
+    public void Switching_weapon_from_guard_finishes_without_getting_stuck_in_Waiting()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyK), RidersHost.KeyUp(KeyboardControl.KeyK)]);
+            PlayerCombat combat = product.Play.Combat;
+            LevelRoster actors = product.Play.Actors!;
+            foreach (Enemy wanderer in product.Play.Enemies.Roster.ToArray())
+                actors.RemoveActor(wanderer.ActorId, "test-clear");
+            actors.Settle();
+
+            int bladeIndex = product.Play.Inventory.Weapons.ToList().FindIndex(w => w.Id == "rift-blade");
+            int flintlockIndex = product.Play.Inventory.Weapons.ToList().FindIndex(w => w.Id == "laser-flintlock");
+            KeyboardControl flintlockKey = KeyboardControl.Digit1 + (uint)flintlockIndex;
+
+            // Case 1: Raise blade guard while stationary, request flintlock, and release guard — flintlock must reach Ready with NO extra input.
+            combat.Equip(bladeIndex);
+            driver.Tick(input: RidersHost.PointerDown(PointerButton.Secondary));
+            for (int i = 0; i < 20 && actors.PlayerDoing.Guard?.Does != GuardIs.Up; i++) driver.Tick();
+            Assert.Equal(GuardIs.Up, actors.PlayerDoing.Guard?.Does);
+
+            driver.Tick(input: [RidersHost.KeyDown(flintlockKey), RidersHost.KeyUp(flintlockKey)]);
+            driver.Tick(input: RidersHost.PointerUp(PointerButton.Secondary));
+
+            for (int i = 0; i < 80 && combat.Hands.ReadyOf(ActorHands.Right) != "laser-flintlock"; i++)
+                driver.Tick();
+
+            Assert.Equal("laser-flintlock", combat.Hands.ReadyOf(ActorHands.Right));
+            Assert.Equal(HeldPhase.Ready, combat.Hands.Sample(ActorHands.Right, actors.PlayerDoing).Phase);
+            Assert.False(combat.ChangingHands);
+
+            // Case 2: Release guard JUST BEFORE selecting flintlock (both immediately after release and while actively Falling)
+            //         — must reach Ready with NO extra input.
+            combat.Equip(bladeIndex);
+            driver.Tick(input: RidersHost.PointerDown(PointerButton.Secondary));
+            for (int i = 0; i < 25; i++) driver.Tick(); // past Least (0.3 s) so releasing transitions straight to Falling
+            Assert.Equal(GuardIs.Up, actors.PlayerDoing.Guard?.Does);
+
+            driver.Tick(input: RidersHost.PointerUp(PointerButton.Secondary));
+            Assert.Equal(GuardIs.Falling, actors.PlayerDoing.Guard?.Does);
+            driver.Tick(input: [RidersHost.KeyDown(flintlockKey), RidersHost.KeyUp(flintlockKey)]);
+
+            for (int i = 0; i < 80 && combat.Hands.ReadyOf(ActorHands.Right) != "laser-flintlock"; i++)
+                driver.Tick();
+
+            Assert.Equal("laser-flintlock", combat.Hands.ReadyOf(ActorHands.Right));
+            Assert.Equal(HeldPhase.Ready, combat.Hands.Sample(ActorHands.Right, actors.PlayerDoing).Phase);
+            Assert.False(combat.ChangingHands);
         });
     }
 
