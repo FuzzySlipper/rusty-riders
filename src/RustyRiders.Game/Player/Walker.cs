@@ -2,194 +2,441 @@ using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.FirstPerson;
 using Rusty.Engine.Input;
+using RustyRiders.Game.Input;
+using RustyWorlds.Actors;
+using RustyWorlds.Between;
+using RustyWorlds.Flying;
+using RustyWorlds.Moving;
+using RustyWorlds.Places;
+using RustyWorlds.Playing;
+using RustyWorlds.Pressing;
+using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Player;
 
-/// <summary>A first-person walker: Engine FpsInput and Look for controls, Engine character steps for movement.</summary>
+/// <summary>
+/// First-person player body and camera: <see cref="OnFoot"/> prepares speeds, stance and deliberate travel around Engine
+/// character steps, <see cref="FirstPersonView"/> separates authoritative <see cref="Gaze"/> from visual head bob and
+/// discontinuity cuts, <see cref="StickControl"/> manages focus and post-deadzone stick latches over <see cref="FpsInput"/>,
+/// <see cref="FlyingView"/> owns free flight, and <see cref="BodyRecovery"/> frees unresolved penetration safely.
+/// </summary>
 internal sealed class Walker : IDisposable
 {
-    private const double NearPlane = .05;
-    private const float EyeBelowTop = .15f;
-    // A move longer than this between two updates is a teleport, not a stride.
-    private const float LongestStride = 1.5f;
+    private const string ScenePlace = "scene";
+    private const float FloorProbeDepth = 10_000f;
 
     private readonly IEngineContext engine;
     private readonly WalkerTuning tuning;
-    private readonly CharacterControllerConfig config;
-    private readonly CharacterControllerConfig sprintConfig;
+    private readonly CharacterControllerConfig baseline;
+    private readonly WalkerMoveRules moveRules;
+    private readonly OnFoot onFoot;
+    private readonly FirstPersonView view;
+    private readonly StickControl stick;
+    private readonly FlyingView flying;
+    private readonly BodyRecovery recovery;
     private readonly Camera camera;
-    private IWalkScene scene;
-    private ulong commandSequence;
-    private bool cut = true;
     private readonly HeadBob bob;
-    private Vector3? lastFeet;
-    private float? landedFalling;
+    private IWalkScene scene;
+    private Barriers barriers;
+    private WalkGround ground;
+    private ulong commandSequence;
+    private float stepTravelled;
+    private float? stepLandedSpeed;
 
     internal Walker(IEngineContext engine, WalkerTuning tuning, HeadBobTuning bobbing, IWalkScene scene)
     {
         this.engine = engine;
         this.tuning = tuning;
-        bob = new HeadBob(bobbing);
         this.scene = scene;
-        config = Configure(engine.Spatial.DefaultCharacterControllerConfig(), tuning.Speed);
-        sprintConfig = Configure(config, tuning.SprintSpeed);
-        engine.Spatial.ValidateCharacterControllerConfig(config);
-        engine.Spatial.ValidateCharacterControllerConfig(sprintConfig);
-        Input = new FpsInput(FpsInputConfig.Standard with
+        bob = new HeadBob(bobbing);
+
+        CharacterControllerConfig standard = engine.Spatial.DefaultCharacterControllerConfig();
+        baseline = standard with
         {
-            PointerLookConfig = FpsInputConfig.Standard.PointerLookConfig with
-            { HorizontalRadiansPerUnit = tuning.PointerRadiansPerUnit, VerticalRadiansPerUnit = tuning.PointerRadiansPerUnit }
+            Shape = standard.Shape with { StandingHeight = tuning.Height, CrouchedHeight = tuning.CrouchedHeight, Radius = tuning.Radius },
+            Ground = standard.Ground with { ForwardSpeed = tuning.Speed, BackwardSpeed = tuning.Speed, StrafeSpeed = tuning.Speed },
+            Air = standard.Air with { MaximumSpeed = tuning.Speed, WishSpeedCap = tuning.Speed },
+            Vertical = standard.Vertical with { Gravity = tuning.Gravity, JumpSpeed = tuning.JumpSpeed },
+            Surface = standard.Surface with
+            {
+                MaximumStepHeight = tuning.MaximumStepHeight,
+                MaximumSlopeRadians = tuning.MaximumSlopeDegrees * MathF.PI / 180f,
+            },
+        };
+        engine.Spatial.ValidateCharacterControllerConfig(baseline);
+
+        MoveTuning moveTuning = tuning.ToMoveTuning();
+        moveRules = new WalkerMoveRules(moveTuning);
+        onFoot = new OnFoot(moveTuning, moveRules);
+        view = new FirstPersonView(tuning.ToViewTuning());
+        stick = new StickControl();
+        barriers = new Barriers(engine.Spatial, scene.Session);
+        ground = new WalkGround(barriers);
+        flying = new FlyingView(new FlownOver(this), tuning.ToFlyingTuning());
+        flying.Choose(tuning.FlySpeed);
+        recovery = new BodyRecovery(new RecoveryRules
+        {
+            Places = null,
+            StepUp = tuning.MaximumStepHeight,
+            SteepestSlopeRadians = tuning.MaximumSlopeDegrees * MathF.PI / 180f,
         });
+
+        Input = new FpsInput(engine, FpsInputConfig.Standard with
+        {
+            Bindings = FpsInputBindings.Standard with
+            {
+                UseKey = KeyboardControl.None,
+                UseButton = ControllerButton.None,
+            },
+            PointerLookConfig = FpsInputConfig.Standard.PointerLookConfig with
+            {
+                HorizontalRadiansPerUnit = tuning.PointerRadiansPerUnit,
+                VerticalRadiansPerUnit = tuning.PointerRadiansPerUnit,
+            },
+            FieldOfViewDegrees = tuning.FieldOfViewDegrees,
+            MovesCamera = true,
+            Sets = [RidersControls.PlaySet],
+        }, RidersControls.All);
+
         Reset();
-        camera = engine.CameraView.CreateCamera(Descriptor());
+        camera = engine.CameraView.CreateCamera(view.Describe(EyePosition, Input));
         engine.CameraView.SetActiveCamera(camera);
     }
 
     internal FpsInput Input { get; }
-    /// <summary>Free flight: converted meshes do not collide, so walking cannot climb them.</summary>
-    internal bool Flying { get; private set; }
+    internal OnFoot OnFoot => onFoot;
+    internal FirstPersonView View => view;
+    internal StickControl Stick => stick;
+    internal ControlFocus Focus => stick.Focus;
+    internal FlyingView FlyingView => flying;
+    internal BodyRecovery Recovery => recovery;
+    internal MoveStep LastStep { get; private set; }
+    internal RecoveryReport? LastRecovery { get; private set; }
+
+    /// <summary>Free flight via <see cref="FlyingView"/>: converted meshes do not collide, so walking cannot climb them.</summary>
+    internal bool Flying => flying.IsUp;
     /// <summary>The authored walking and sprinting speeds (m/s).</summary>
     internal (float Walk, float Sprint) Speeds => (tuning.Speed, tuning.SprintSpeed);
-    internal LookState LookState { get; private set; }
+    internal LookState LookState => view.Look;
     /// <summary>Walking off the ground: in a jump or a fall.</summary>
     internal bool Airborne => !Flying && !Motion.Grounded;
     internal Vector3 Position { get; private set; }
     internal CharacterMotion Motion { get; private set; }
     internal float Height => Motion.Stance == CharacterStance.Crouched ? tuning.CrouchedHeight : tuning.Height;
-    internal Vector3 Feet => Position - Vector3.UnitY * (Height / 2);
-    private Vector3 Eye => Position + Vector3.UnitY * (Height / 2 - EyeBelowTop);
-    /// <summary>The steady eye actions aim from: the camera bobs about it.</summary>
-    internal Vector3 EyePosition => Eye;
-    /// <summary>Where the walker looks, as a unit vector (pitch included): the aim of its actions.</summary>
-    internal Vector3 Forward => Look.IntegrateClamped(new LookRequest(LookState, Vector2.Zero, Input.Config.PointerLookConfig)).Forward;
-
-    /// <param name="hostSeconds">Unscaled host seconds since the last update, so controller look keeps its speed
-    /// while gameplay time holds or slows the world.</param>
-    internal FpsInputFrame ReadInput(ReadOnlySpan<ProductInputEvent> events, float hostSeconds)
-    {
-        FpsInputFrame frame = Input.Consume(events, hostSeconds);
-        LookState = Input.IntegrateLook(LookState, frame).After;
-        return frame;
-    }
-
-    internal void ToggleFlight()
-    {
-        Flying = !Flying;
-        Motion = default; // leaving flight starts a fresh fall from where the walker hovers
-    }
-
-    /// <param name="movementScale">How much of the movement input moves the body (stuns and slows).</param>
-    /// <param name="externalVelocity">A velocity driving the body regardless of input (a knockback).</param>
-    internal void Step(FpsInputFrame input, bool jumpPressed, float delta, float movementScale, Vector3 externalVelocity)
-    {
-        if (Flying)
-        {
-            Fly(input, delta);
-            return;
-        }
-        CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(scene.Session, Position, Motion,
-            default, ReadOnlyMemory<CharacterObstacle>.Empty, ReadOnlyMemory<CharacterMeshInstance>.Empty,
-            input.SprintHeld && !input.CrouchHeld ? sprintConfig : config,
-            new CharacterControllerCommand(input.Movement * movementScale, LookState.YawRadians, jumpPressed && movementScale > 0,
-                input.JumpHeld, input.CrouchHeld, externalVelocity, Vector3.Zero, delta, ++commandSequence)));
-        float falling = -Motion.ControlledVelocity.Y;
-        bool wasAirborne = !Motion.Grounded;
-        Position = receipt.Transform.Translation;
-        Motion = receipt.Motion;
-        if (wasAirborne && Motion.Grounded) landedFalling = Math.Max(landedFalling ?? 0, falling);
-    }
-
+    internal BodySize BodySize => new(tuning.Radius, Height);
+    internal Vector3 Feet => Position - Vector3.UnitY * (Height / 2f);
+    /// <summary>The steady authoritative eye actions aim from: purely visual head bob never alters it.</summary>
+    internal Vector3 EyePosition => view.EyesFromCentre(Position, BodySize, Motion.Stance);
+    /// <summary>Where the walker looks, as a unit vector (pitch included): the authoritative aim of its actions.</summary>
+    internal Vector3 Forward => view.Forward;
+    /// <summary>Authoritative gaze ray (steady eye + forward), unaffected by purely visual eye motion.</summary>
+    internal Gaze Gaze => view.GazeAt(EyePosition);
     /// <summary>The camera's head bob now (developer readout).</summary>
     internal (float Side, float Up, float RollDegrees) Bob => bob.Now();
 
-    /// <summary>Moves the head bob on by an update's host seconds: presentation, after the update's steps.</summary>
-    internal void Present(double hostSeconds)
+    /// <summary>Updates <see cref="StickControl"/> focus ownership and live walking keys.</summary>
+    internal void SetFocus(ControlFocus focus, Presses? presses = null, string? ownerName = null)
     {
-        Vector3 feet = Feet with { Y = 0 };
-        float walked = lastFeet is { } last && Vector3.Distance(feet, last) is var stride && stride <= LongestStride ? stride : 0;
-        lastFeet = feet;
-        Vector3 velocity = Motion.ControlledVelocity;
-        bob.Advance(hostSeconds, walked, new Vector2(velocity.X, velocity.Z).Length(), !Airborne && !Flying, tuning.Speed, tuning.SprintSpeed,
-            Flying ? null : landedFalling);
-        landedFalling = null;
+        stick.SetFocus(focus, Input, presses, ownerName);
+        if (focus is ControlFocus.World or ControlFocus.ExternalView)
+            Input.Controls.Live(RidersControls.PlaySet);
+        else
+            Input.Controls.Live(null);
+
+        if (focus != ControlFocus.World)
+            onFoot.ReleaseInput();
     }
 
-    private void Fly(FpsInputFrame input, float delta)
+    /// <summary>Begins one host update so split event slices consume stick elapsed time at most once.</summary>
+    internal void BeginInput(float hostSeconds) => stick.BeginUpdate(hostSeconds);
+
+    /// <summary>
+    /// Consumes an update's events through <see cref="StickControl"/> on host time, turning <see cref="FirstPersonView"/>
+    /// or steering <see cref="FlyingView"/> according to <see cref="Focus"/>, and feeding held crouch/sprint intent to
+    /// <see cref="OnFoot"/> while on foot.
+    /// </summary>
+    /// <param name="hostSeconds">Unscaled host seconds since the last update, so look keeps its speed while gameplay time holds or slows.</param>
+    /// <param name="worldHeld">Whether the world is currently held/waiting.</param>
+    internal StickFrame ReadInput(ReadOnlySpan<ProductInputEvent> events, float hostSeconds, bool worldHeld = false)
     {
-        Vector3 forward = Look.IntegrateClamped(new LookRequest(LookState, Vector2.Zero, Input.Config.PointerLookConfig)).Forward;
-        Vector3 right = Vector3.Normalize(Vector3.Cross(forward, Vector3.UnitY));
-        float vertical = (input.JumpHeld ? 1 : 0) - (input.CrouchHeld ? 1 : 0);
-        float speed = input.SprintHeld ? tuning.FlySprintSpeed : tuning.FlySpeed;
-        Vector3 position = Position + (forward * input.Movement.Y + right * input.Movement.X + Vector3.UnitY * vertical) * speed * delta;
-        Position = position with { Y = Math.Max(position.Y, Height / 2) };
+        BeginInput(hostSeconds);
+        return ReadInputSlice(events, consumeInterval: true, worldHeld);
     }
 
-    /// <summary>Moves the walker into another scene's collision, at that scene's spawn.</summary>
+    /// <summary>Consumes one event slice within an update started by <see cref="BeginInput"/>.</summary>
+    internal StickFrame ReadInputSlice(ReadOnlySpan<ProductInputEvent> events, bool consumeInterval, bool worldHeld = false)
+    {
+        StickFrame frame = stick.Consume(Input, events, consumeInterval, worldHeld: worldHeld);
+        if (frame.Focus == ControlFocus.ExternalView)
+        {
+            flying.Fly(Input, frame.ExternalFrame, frame.IntervalConsumed);
+            return frame;
+        }
+        if (frame.Focus == ControlFocus.World)
+        {
+            view.ApplyLook(Input, in frame, frame.IntervalConsumed, moving: frame.WorldMovement != Vector2.Zero);
+            onFoot.Crouch(frame.Raw.CrouchHeld, fromHold: true);
+            onFoot.Sprint(frame.Raw.SprintHeld);
+        }
+        return frame;
+    }
+
+    /// <summary>Toggles free flight on or off via <see cref="FlyingView"/> with an explicit camera cut.</summary>
+    internal void ToggleFlight()
+    {
+        if (flying.IsUp)
+            flying.Return();
+        else
+            flying.Lift();
+        onFoot.ReleaseInput();
+        stepTravelled = 0f;
+        stepLandedSpeed = null;
+        bob.Reset();
+        view.Cut();
+    }
+
+    /// <summary>Sets the walker down on solid ground beneath <see cref="FlyingView"/> when room and slope permit.</summary>
+    internal bool SetDownFromFlight() => flying.SetDown();
+
+    /// <param name="movementScale">How much of the movement speed moves the body (0 while stunned, else pace).</param>
+    /// <param name="externalVelocity">A velocity driving the body regardless of input (a knockback effect).</param>
+    /// <param name="groundRevision">Optional caller revision bumped when scene collision changes while held.</param>
+    internal void Step(FpsInputFrame input, bool jumpPressed, float delta, float movementScale, Vector3 externalVelocity, ulong groundRevision = 0)
+    {
+        if (Flying) return;
+
+        bool canMove = float.IsFinite(movementScale) && movementScale > 0f;
+        moveRules.MovementScale = canMove ? movementScale : 0f;
+        Vector2 wish = canMove ? input.Movement : Vector2.Zero;
+        Vector3 shove = externalVelocity * delta;
+
+        CharacterMotion before = Motion;
+        MovePlan plan = onFoot.Prepare(baseline, before, wish, SurfaceGrip.Normal, delta, shove: shove);
+        CharacterStepReceipt receipt;
+        try
+        {
+            receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(
+                scene.Session,
+                Position,
+                before,
+                default,
+                ReadOnlyMemory<CharacterObstacle>.Empty,
+                ReadOnlyMemory<CharacterMeshInstance>.Empty,
+                plan.Config,
+                new CharacterControllerCommand(
+                    default,
+                    plan.Wish,
+                    view.Look.YawRadians,
+                    jumpPressed && canMove,
+                    input.JumpHeld,
+                    plan.CrouchRequested,
+                    plan.ExternalVelocity,
+                    plan.ExternalImpulse,
+                    delta,
+                    ++commandSequence)));
+        }
+        catch (EngineCallException failure) when (BodyRecovery.IsUnresolvedPenetration(failure))
+        {
+            Spot current = new(ScenePlace, Feet, view.Look.YawRadians);
+            RecoveryResult result = recovery.Recover(
+                ground,
+                current,
+                before,
+                BodySize,
+                baseline.Shape.ContactSkin,
+                SpotToScene,
+                SceneToSpot,
+                ReadOnlyMemory<CharacterObstacle>.Empty,
+                collidersPending: false,
+                failure,
+                delta,
+                groundRevision);
+            LastRecovery = result.Report;
+            if (result.Moved && result.Spot is Spot recovered)
+            {
+                Motion = result.Motion;
+                Position = recovered.Feet + Vector3.UnitY * (Height / 2f + baseline.Shape.ContactSkin);
+                stepTravelled = 0f;
+                stepLandedSpeed = null;
+                bob.Reset();
+                view.Cut();
+            }
+            return;
+        }
+
+        LastRecovery = null;
+        LastStep = onFoot.Settle(plan, before, receipt, delta);
+        Position = receipt.Transform.Translation;
+        Motion = LastStep.Motion;
+        view.Advance(delta);
+
+        stepTravelled += LastStep.Travelled;
+        if (LastStep.Landed)
+            stepLandedSpeed = MathF.Max(stepLandedSpeed ?? 0f, LastStep.LandingSpeed);
+
+        recovery.NoteHealthy(new Spot(ScenePlace, Feet, view.Look.YawRadians), BodySize, Motion.Stance, Motion.Grounded);
+    }
+
+    /// <summary>Moves the head bob on by an update's host seconds using deliberate <see cref="MoveStep"/> travel and landings.</summary>
+    internal void Present(double hostSeconds, bool worldHeld = false)
+    {
+        if (Flying)
+        {
+            stepTravelled = 0f;
+            stepLandedSpeed = null;
+            return;
+        }
+        if (worldHeld && stepTravelled <= 0f && stepLandedSpeed is null)
+            return;
+
+        bob.Advance(
+            hostSeconds,
+            stepTravelled,
+            LastStep.Speed,
+            LastStep.Grounded && !Flying,
+            tuning.Speed,
+            tuning.SprintSpeed,
+            stepLandedSpeed);
+        stepTravelled = 0f;
+        stepLandedSpeed = null;
+    }
+
+    /// <summary>Moves the walker into another scene's collision, at that scene's spawn, clearing recovery history.</summary>
     internal void Enter(IWalkScene next)
     {
         scene = next;
+        barriers = new Barriers(engine.Spatial, scene.Session);
+        ground = new WalkGround(barriers);
         Reset();
     }
 
-    /// <summary>Stands the walker at <paramref name="feet"/> facing a yaw, and a pitch if given (developer overrides).</summary>
-    internal void Place(Vector3 feet, float yawDegrees, float pitchDegrees = 0)
+    /// <summary>Stands the walker at <paramref name="feet"/> facing a yaw, and a pitch if given (developer overrides / tests).</summary>
+    internal void Place(Vector3 feet, float yawDegrees, float pitchDegrees = 0, bool onFloor = false, bool crouched = false)
     {
-        Position = feet + Vector3.UnitY * (Height / 2);
-        Motion = default;
-        LookState = new LookState(yawDegrees * MathF.PI / 180, pitchDegrees * MathF.PI / 180);
+        flying.Return();
+        CharacterStance stance = crouched ? CharacterStance.Crouched : CharacterStance.Standing;
+        float height = stance == CharacterStance.Crouched ? tuning.CrouchedHeight : tuning.Height;
+        Position = feet + Vector3.UnitY * (height / 2f + baseline.Shape.ContactSkin);
+        Motion = onFloor
+            ? new CharacterMotion(Vector3.Zero, Vector3.Zero, true, stance, 0f, 0f, 0f, false, 0,
+                Vector3.Zero, Vector3.Zero, Quaternion.Identity, Vector3.Zero, Position.Y, Position.Y, 0, 0)
+            : default(CharacterMotion) with { Stance = stance };
+        onFoot.Place(stance);
+        view.Place(new LookState(yawDegrees * MathF.PI / 180f, pitchDegrees * MathF.PI / 180f));
+        recovery.Invalidate();
+        LastRecovery = null;
+        LastStep = default;
         Stood();
     }
 
     /// <summary>The walker yaw that faces from one point to another (positive yaw turns right; 0 faces -Z).</summary>
-    internal static float YawDegreesToward(Vector3 from, Vector3 to) => MathF.Atan2(to.X - from.X, -(to.Z - from.Z)) * 180 / MathF.PI;
+    internal static float YawDegreesToward(Vector3 from, Vector3 to) => MathF.Atan2(to.X - from.X, -(to.Z - from.Z)) * 180f / MathF.PI;
 
     internal void Reset()
     {
-        Position = scene.SpawnFeet + Vector3.UnitY * (tuning.Height / 2);
+        flying.Return();
+        Position = scene.SpawnFeet + Vector3.UnitY * (tuning.Height / 2f + baseline.Shape.ContactSkin);
         Motion = default;
-        Flying = false;
-        LookState = new LookState(scene.SpawnYawDegrees * MathF.PI / 180, 0);
-        Input.Physical.Clear();
+        onFoot.Place(CharacterStance.Standing);
+        view.Place(new LookState(scene.SpawnYawDegrees * MathF.PI / 180f, 0f));
+        recovery.Invalidate();
+        LastRecovery = null;
+        LastStep = default;
+        stick.Reset(Input);
+        Input.Controls.DropAll();
         Stood();
     }
 
-    // A placement, not a move: the camera cuts and the bob starts still.
-    private void Stood()
+    /// <summary>Releases held movement/stance inputs cleanly without moving the body.</summary>
+    internal void ReleaseInput()
     {
-        cut = true;
-        lastFeet = null;
-        landedFalling = null;
-        bob.Reset();
+        Input.Physical.Clear();
+        Input.Controls.DropAll();
+        onFoot.ReleaseInput();
     }
 
-    internal void Publish(double sampleTime)
+    internal void Publish(double sampleTime, bool worldHeld = false)
     {
-        engine.CameraView.UpdateCameraSample(new CameraSampleRequest(camera, Descriptor(), sampleTime, 1d / 60,
-            CameraInterpolation.Position, cut ? (byte)1 : (byte)0));
-        cut = false;
+        ViewOffset visualOffset = Flying ? ViewOffset.None : CurrentVisualOffset();
+        CameraSampleRequest sample = view.Sample(
+            camera,
+            EyePosition,
+            Input,
+            sampleTime,
+            flying,
+            visualOffset,
+            new ViewClearance(barriers),
+            worldHeld);
+        engine.CameraView.UpdateCameraSample(sample);
     }
 
     public void Dispose()
     {
         engine.CameraView.ClearActiveCamera(new ClearActiveCameraRequest(0));
         camera.Dispose();
+        Input.Dispose();
     }
 
-    // The camera at the eye with the head bob: moved along the view's own right and up, rolled about its forward.
-    private CameraDescriptor Descriptor()
+    private ViewOffset CurrentVisualOffset()
     {
-        (Vector3 eye, CameraBasis basis) = bob.Apply(Eye, Forward);
-        return new(new CameraPose(eye, 0, 0), CameraBasisMode.Explicit, basis,
-            new CameraProjection(CameraProjectionKind.Perspective, tuning.FieldOfViewDegrees, 0, NearPlane, tuning.FarPlane),
-            new CameraViewport(0, 0, 1, 1));
+        (float side, float up, float roll) = bob.Now();
+        return new ViewOffset(new Vector3(side, up, 0f), RollDegrees: roll);
     }
 
-    private CharacterControllerConfig Configure(CharacterControllerConfig baseline, float speed) => baseline with
+    // A placement, not a move: head bob and accumulated step travel start still (cut is emitted by FirstPersonView).
+    private void Stood()
     {
-        Shape = baseline.Shape with { StandingHeight = tuning.Height, CrouchedHeight = tuning.CrouchedHeight, Radius = tuning.Radius },
-        Ground = baseline.Ground with { ForwardSpeed = speed, BackwardSpeed = speed, StrafeSpeed = speed },
-        Air = baseline.Air with { MaximumSpeed = speed, WishSpeedCap = speed },
-        Vertical = baseline.Vertical with { Gravity = tuning.Gravity, JumpSpeed = tuning.JumpSpeed },
-        Surface = baseline.Surface with { MaximumStepHeight = tuning.MaximumStepHeight, MaximumSlopeRadians = tuning.MaximumSlopeDegrees * MathF.PI / 180 }
-    };
+        stepTravelled = 0f;
+        stepLandedSpeed = null;
+        bob.Reset();
+    }
+
+    private static Vector3 SpotToScene(Spot spot) => spot.Feet;
+    private static Spot SceneToSpot(Vector3 feet) => new(ScenePlace, feet, 0f);
+
+    private sealed class WalkerMoveRules(MoveTuning tuning) : IMoveRules
+    {
+        internal float MovementScale { get; set; } = 1f;
+
+        public MoveSpeeds Speeds(in MoveContext context)
+        {
+            float scale = float.IsFinite(MovementScale) && MovementScale > 0f ? MovementScale : 0f;
+            MoveSpeeds baseSpeeds = tuning.DefaultSpeeds(context);
+            return scale > 0f
+                ? (baseSpeeds with { AirMaximum = baseSpeeds.Forward }).Scaled(scale)
+                : MoveSpeeds.Uniform(0f);
+        }
+    }
+
+    private sealed class FlownOver(Walker walker) : IFlownOver
+    {
+        public (Vector3 Eyes, LookState Look) Player => (walker.EyePosition, walker.LookState);
+
+        public float? GroundUnder(Vector3 eyes) => walker.ground.FloorUnder(eyes, 0f, FloorProbeDepth);
+
+        public float Clear(Vector3 from, Vector3 to) => walker.barriers.Clear(Reaching.Look, from, to);
+
+        public string? SetDown(Vector3 eyes, LookState look)
+        {
+            float steepest = walker.tuning.MaximumSlopeDegrees * MathF.PI / 180f;
+            Landing landing = Landing.Under(walker.ground, walker.BodySize, eyes, FloorProbeDepth, steepest);
+            if (landing.Stop != LandingStop.None)
+            {
+                return landing.Stop switch
+                {
+                    LandingStop.TooSteep => "It is too steep to stand under you.",
+                    LandingStop.NoRoom => "There is no room to stand under you.",
+                    LandingStop.TooDeep => "The water under you is too deep to stand in.",
+                    _ => "There is no ground under you.",
+                };
+            }
+            walker.Place(
+                landing.Feet,
+                float.RadiansToDegrees(look.YawRadians),
+                float.RadiansToDegrees(look.PitchRadians),
+                onFloor: true,
+                crouched: walker.Motion.Stance == CharacterStance.Crouched);
+            return null;
+        }
+    }
 }

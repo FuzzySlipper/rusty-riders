@@ -9,6 +9,7 @@ using RustyRiders.Game.Player;
 using RustyRiders.Game.Run;
 using RustyRiders.Game.Time;
 using RustyRiders.Game.Ui;
+using RustyWorlds.Moving;
 using RustyWorlds.Time;
 
 namespace RustyRiders.Game;
@@ -59,7 +60,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         playTime = new PlayTime { Waits = scenes.CombatActive && !walker.Flying };
         RegisterPlayTime();
         input = new RidersActions(engine, scenes, walker, play, playTime, timeTuning, ToggleFlight, RequestRestart, EnterScene);
-        input.Lose("menu");
+        SyncControlFocus();
         EnterScene();
         engine.GameplayTime.SetRate(playTime.Rate); // opt in: every observation now updates
         hud = engine.Ui.OpenStream(new UiStreamRequest(UiStreamId, UiContract));
@@ -81,8 +82,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         if (disposed) return;
         started = true;
         paused = false;
-        if (inMenu) input.Lose("menu");
-        else input.Regain();
+        SyncControlFocus();
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate);
         Publish();
@@ -93,39 +93,94 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         if (!started || paused || disposed) return ProductUpdateResult.None;
         ReloadHeld(update.ContentChanges);
         if (scenes.Advance()) EnterScene(); // a level built in the background is drawn: play moves into it
+
+        float hostSeconds = (float)update.Facts.HostElapsedSeconds;
         bool wasInMenu = inMenu;
+        if (wasInMenu)
+        {
+            // Keep tracking controller sticks in Screen focus before processing menu close so a held stick latches on return.
+            walker.ReadInput(update.Input, hostSeconds, worldHeld: true);
+        }
         HandleMenuIntents(update.Input);
         if (inMenu || wasInMenu)
         {
-            walker.Input.Physical.Clear();
+            if (inMenu && !wasInMenu)
+                walker.ReadInput(update.Input, hostSeconds, worldHeld: true);
             jumpPending = false;
             moveMagnitude = 0f;
             sprinting = false;
             play.HandleIntents(update.Input);
-            if (inMenu) input.Lose("menu");
-            else input.Regain();
+            SyncControlFocus();
             SyncPlayTimeMode();
             engine.GameplayTime.SetRate(playTime.Rate);
             Publish();
             return ProductUpdateResult.None;
         }
+
+        // Restore focus if the previous update suspended on InputEventKind.Clear.
+        if (walker.Focus != DesiredControlFocus())
+            SyncControlFocus();
+
         float delta = (float)update.Facts.FixedDeltaSeconds;
-        foreach (ProductInputEvent ev in update.Input)
+        bool worldHeldBefore = !playTime.Goes;
+
+        // Consume update events split on InputEventKind.Clear so stick time is consumed at most once, edges dispatch
+        // in chronological order through the single shared PlayerControls, and Clear cleanly suspends focus & presses.
+        restarted = false;
+        walker.BeginInput(hostSeconds);
+        StickFrame stickFrame = default;
+        bool jumpThisFrame = false;
+        bool suspendedByClear = false;
+        ReadOnlySpan<ProductInputEvent> events = update.Input;
+        int sliceStart = 0;
+        for (int i = 0; i <= events.Length; i++)
         {
-            if (ev.Kind == InputEventKind.Clear) jumpPending = false;
+            bool isClear = i < events.Length && events[i].Kind == InputEventKind.Clear;
+            if (i < events.Length && !isClear) continue;
+
+            int sliceEnd = isClear ? i + 1 : i;
+            bool isLastSlice = sliceEnd == events.Length;
+            ReadOnlySpan<ProductInputEvent> slice = events[sliceStart..sliceEnd];
+            if (slice.Length > 0 || sliceStart == 0)
+            {
+                if (suspendedByClear)
+                {
+                    SyncControlFocus();
+                    suspendedByClear = false;
+                }
+                stickFrame = walker.ReadInputSlice(slice, consumeInterval: isLastSlice && !isClear, worldHeld: worldHeldBefore);
+                if (stickFrame.Focus == ControlFocus.World)
+                    jumpThisFrame |= stickFrame.Raw.JumpPressed;
+                if (input.Dispatch(() => restarted || inMenu || paused))
+                    return ProductUpdateResult.None;
+            }
+            if (isClear)
+            {
+                string reason = events[i].ClearReason == InputClearReason.FocusLoss ? "another window" : "the window";
+                walker.SetFocus(ControlFocus.Suspended, input.Presses, reason);
+                input.Lose(reason);
+                jumpPending = false;
+                jumpThisFrame = false;
+                moveMagnitude = 0f;
+                sprinting = false;
+                suspendedByClear = true;
+            }
+            sliceStart = sliceEnd;
         }
-        // Look and movement controls in host time, so looking stays live while the world holds.
-        FpsInputFrame frame = walker.ReadInput(update.Input, (float)update.Facts.HostElapsedSeconds);
+        if (restarted) return ProductUpdateResult.None;
+
+        FpsInputFrame frame = !suspendedByClear && stickFrame.Focus == ControlFocus.World && !walker.Flying
+            ? stickFrame.WorldFrame
+            : default;
         moveMagnitude = Math.Clamp(frame.Movement.Length(), 0f, 1f);
-        sprinting = frame.SprintHeld && !frame.CrouchHeld;
-        jumpPending |= frame.JumpPressed;
+        sprinting = !suspendedByClear && !walker.Flying && walker.OnFoot.SprintOn && !walker.OnFoot.Crouched && !walker.OnFoot.WantsCrouch;
+        if (!suspendedByClear && stickFrame.Focus == ControlFocus.World && !walker.Flying)
+            jumpPending |= jumpThisFrame;
+        else
+            jumpPending = false;
         if (frame.Movement != System.Numerics.Vector2.Zero) run.Dismiss();
 
         play.HandleIntents(update.Input);
-
-        restarted = false;
-        input.Consume(update.Input, shouldStop: () => restarted || inMenu || paused);
-        if (restarted) return ProductUpdateResult.None;
 
         SyncPlayTimeMode();
         bool building = scenes.Building; // the world holds, and nothing leaves the level, until the next is drawn
@@ -159,9 +214,10 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         }
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate);
-        walker.Present(update.Facts.HostElapsedSeconds);
+        bool worldHeld = !playTime.Goes && stepped == 0;
+        walker.Present(update.Facts.HostElapsedSeconds, worldHeld);
         play.Combat.Present(update.Facts.HostElapsedSeconds);
-        Publish();
+        Publish(worldHeld);
         return ProductUpdateResult.None;
     }
 
@@ -169,11 +225,10 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     {
         if (!started || disposed) return;
         paused = true;
-        walker.Input.Physical.Clear();
         jumpPending = false;
         moveMagnitude = 0f;
         sprinting = false;
-        input.Lose("paused");
+        SyncControlFocus();
         engine.GameplayTime.SetRate(playTime.Rate);
     }
 
@@ -181,12 +236,10 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     {
         if (!started || disposed) return;
         paused = false;
-        walker.Input.Physical.Clear();
         jumpPending = false;
         moveMagnitude = 0f;
         sprinting = false;
-        if (inMenu) input.Lose("menu");
-        else input.Regain();
+        SyncControlFocus();
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate);
     }
@@ -203,8 +256,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         input.Forget();
         started = true;
         paused = false;
-        if (inMenu) input.Lose("menu");
-        else input.Regain();
+        SyncControlFocus();
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate); // a restart returns the Engine to realtime
         Publish();
@@ -252,6 +304,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         playTime.Holds("menu", () => inMenu, alsoByHand: true);
         playTime.Holds("paused", () => paused, alsoByHand: false);
         playTime.Takes("movement", () => moveMagnitude > 0f, canAct: true);
+        playTime.Takes("stance", () => walker.OnFoot.AboutTo, canAct: true);
         playTime.Takes("airborne", () => walker.Airborne || jumpPending, canAct: true);
         playTime.Takes(RidersActions.CombatTakes, () => play.Combat.Busy);
         playTime.Takes(RidersActions.UsingTakes, () => play.Using);
@@ -275,9 +328,45 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
 
     private void SyncPlayTimeMode() => playTime.Waits = scenes.CombatActive && !walker.Flying;
 
+    private ControlFocus DesiredControlFocus() =>
+        paused ? ControlFocus.Suspended
+        : inMenu ? ControlFocus.Screen
+        : walker.Flying ? ControlFocus.ExternalView
+        : ControlFocus.World;
+
+    private void SyncControlFocus(bool flightChanged = false)
+    {
+        ControlFocus next = DesiredControlFocus();
+        switch (next)
+        {
+            case ControlFocus.Suspended:
+                walker.SetFocus(ControlFocus.Suspended, input.Presses, "paused");
+                input.Lose("paused");
+                break;
+            case ControlFocus.Screen:
+                walker.SetFocus(ControlFocus.Screen, input.Presses, "menu");
+                input.Lose("menu");
+                break;
+            case ControlFocus.ExternalView:
+                walker.SetFocus(ControlFocus.ExternalView, ownerName: "the flying view");
+                if (flightChanged) input.DropForExternalView("the flying view");
+                else input.Regain();
+                break;
+            default:
+                walker.SetFocus(ControlFocus.World, flightChanged ? null : input.Presses);
+                if (flightChanged) input.DropForExternalView("the flying view");
+                else input.Regain();
+                break;
+        }
+    }
+
     private void ToggleFlight()
     {
         walker.ToggleFlight();
+        jumpPending = false;
+        moveMagnitude = 0f;
+        sprinting = false;
+        SyncControlFocus(flightChanged: true);
         SyncPlayTimeMode();
     }
 
@@ -422,11 +511,10 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     {
         inMenu = false;
         hasPlayed = true;
-        walker.Input.Physical.Clear();
         jumpPending = false;
         moveMagnitude = 0f;
         sprinting = false;
-        if (!paused) input.Regain();
+        SyncControlFocus();
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate);
     }
@@ -434,12 +522,11 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private void EnterMenu()
     {
         inMenu = true;
-        walker.Input.Physical.Clear();
         jumpPending = false;
         moveMagnitude = 0f;
         sprinting = false;
         playTime.Stop();
-        input.Lose("menu");
+        SyncControlFocus();
         engine.GameplayTime.SetRate(playTime.Rate);
     }
 
@@ -470,6 +557,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         moveMagnitude = 0f;
         sprinting = false;
         playTime.Stop();
+        SyncControlFocus();
         SyncPlayTimeMode();
         input.Forget();
     }
@@ -483,16 +571,19 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         sprinting = false;
         playTime.Stop();
         input.Forget();
+        SyncControlFocus();
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate);
     }
 
-    private void Publish()
+    private void Publish() => Publish(!playTime.Goes);
+
+    private void Publish(bool worldHeld)
     {
         engine.Graphics.PublishSnapshot([.. scenes.Current.Facts, .. play.Facts()]);
         play.Enemies.Animate(); // animation instances bind to bodies in the published snapshot
         play.Combat.Animate(); // held motion tweens play over looks in the published snapshot
-        walker.Publish(worldSeconds);
+        walker.Publish(worldSeconds, worldHeld);
         engine.Ui.PublishProjection(new UiProjection(hud, Hud.Create(scenes.Current, walker, playTime, worldSeconds, play, run, fonts,
             new MenuFacts(inMenu, hasPlayed, scenes.SceneId, engine.Host.Read().ExitAvailable))));
     }

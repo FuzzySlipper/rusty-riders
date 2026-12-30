@@ -55,7 +55,7 @@ internal sealed class RidersActions : IDisposable
         this.playTime = playTime;
         this.timeTuning = timeTuning;
 
-        controls = new PlayerControls(engine, RidersControls.All);
+        controls = walker.Input.Controls;
         Sight sight = new(new EmptySightRules(), new RustyWorlds.Walking.WalkGround(new Barriers(engine.Spatial, scenes.Current.Session)));
         actions = new WorldsActions(sight, _ => { })
         {
@@ -92,38 +92,10 @@ internal sealed class RidersActions : IDisposable
     }
 
     /// <summary>
-    /// Consumes this update's input through <see cref="PlayerControls"/> and dispatches action edges in order through
-    /// <see cref="Presses"/>. Input clears drop held and buffered presses cleanly before any subsequent events.
+    /// Dispatches action edges already consumed into the shared <see cref="PlayerControls"/> in order through
+    /// <see cref="Presses"/>.
     /// </summary>
-    internal void Consume(ReadOnlySpan<ProductInputEvent> events, Func<bool> shouldStop)
-    {
-        if (events.IsEmpty)
-        {
-            controls.Consume(events);
-            DispatchHappened(shouldStop);
-            return;
-        }
-        int start = 0;
-        for (int i = 0; i <= events.Length; i++)
-        {
-            bool isClear = i < events.Length && events[i].Kind == InputEventKind.Clear;
-            if (i < events.Length && !isClear) continue;
-
-            int end = isClear ? i + 1 : i;
-            if (end > start)
-            {
-                controls.Consume(events[start..end]);
-                if (DispatchHappened(shouldStop)) return;
-            }
-            if (isClear)
-            {
-                string reason = events[i].ClearReason == InputClearReason.FocusLoss ? "another window" : "the window";
-                presses.Lose(reason);
-                if (!shouldStop()) presses.Regain();
-            }
-            start = end;
-        }
-    }
+    internal bool Dispatch(Func<bool> shouldStop) => DispatchHappened(shouldStop);
 
     /// <summary>Advances buffered presses by one world step (or 0 when no step ran).</summary>
     internal void Stepped(double seconds) => presses.Stepped(seconds);
@@ -143,6 +115,15 @@ internal sealed class RidersActions : IDisposable
         controls.Live(RidersControls.PlaySet);
     }
 
+    /// <summary>Drops held controls and buffered presses across an external-view switch while keeping play-set controls live.</summary>
+    internal void DropForExternalView(string to)
+    {
+        controls.DropAll();
+        presses.Lose(to);
+        presses.Regain();
+        controls.Live(RidersControls.PlaySet);
+    }
+
     /// <summary>Drops held controls and buffered presses on scene change, restart or defeat.</summary>
     internal void Forget()
     {
@@ -152,7 +133,7 @@ internal sealed class RidersActions : IDisposable
         play.RecordRefusal(null);
     }
 
-    public void Dispose() => controls.Dispose();
+    public void Dispose() { } // shared PlayerControls is owned and disposed by Walker.Input
 
     private void RegisterActions(Action onToggleFlight, Action onRestart, Action onSceneSwitched)
     {

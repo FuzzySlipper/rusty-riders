@@ -346,8 +346,11 @@ public sealed class TimeAndControlsTests
             RidersHost.Driver driver = new(engine, product);
             driver.EnterPlayAndSettle();
 
-            // Verify all gameplay controls registered with PlayerControls cleanly.
-            Assert.Equal(RidersControls.All.Length, product.Input.Controls.All.Length);
+            // Verify all gameplay controls (plus FpsInput's 7 walking/stance actions) registered with PlayerControls cleanly.
+            HashSet<string> registered = product.Input.Controls.All.ToArray().Select(entry => entry.Name).ToHashSet(StringComparer.Ordinal);
+            Assert.Equal(RidersControls.All.Length + 7, registered.Count);
+            foreach (Rusty.Engine.Input.InputAction action in RidersControls.All)
+                Assert.Contains(action.Name, registered);
             Assert.Equal("laser-flintlock", product.Play.Combat.Held.Item.Id);
             int fullMag = product.Play.Combat.Held.Loaded;
 

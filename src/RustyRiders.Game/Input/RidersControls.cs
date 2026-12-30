@@ -6,10 +6,10 @@ using RustyWorlds.Pressing;
 namespace RustyRiders.Game.Input;
 
 /// <summary>
-/// Single table of Rift Riders gameplay controls registered with Engine <see cref="PlayerControls"/> and mapped to
-/// <see cref="PlayerKey"/> requests for <see cref="Presses"/>. Movement, jumping, crouching, sprinting and looking stay
-/// on <see cref="FpsInput"/>; no gameplay key or gamepad button clashes within <see cref="PlaySet"/> or with
-/// <see cref="FpsInputBindings.Standard"/>.
+/// Single table of Rift Riders gameplay controls registered alongside walking controls through <see cref="FpsInput"/>'s
+/// shared <see cref="PlayerControls"/> and mapped to <see cref="PlayerKey"/> requests for <see cref="Presses"/>.
+/// No gameplay key or gamepad button clashes within <see cref="PlaySet"/> or with <see cref="FpsInputBindings.Standard"/>
+/// (whose built-in Use key/button is disabled so <see cref="Use"/> owns it).
 /// </summary>
 internal static class RidersControls
 {
