@@ -9,8 +9,16 @@ using RustyWorlds.Time;
 
 namespace RustyRiders.Game.Ui;
 
-/// <summary>Menu presentation facts owned by the product: whether the menu is open, whether a session is active, which scene is loaded and whether the host supports Quit.</summary>
-internal readonly record struct MenuFacts(bool Open, bool Resumable, string SceneId, bool CanQuit);
+/// <summary>Overlay screen currently open over play (outside the main/pause menu).</summary>
+internal enum ActiveScreen
+{
+    None,
+    Inventory,
+    Sheet,
+}
+
+/// <summary>Menu and overlay screen facts owned by the product: menu visibility, active overlay screen, resumability, loaded scene and host Quit support.</summary>
+internal readonly record struct MenuFacts(bool Open, bool Resumable, string SceneId, bool CanQuit, string Screen = "");
 
 /// <summary>
 /// The DOM companion's facts, one projection per update: the scene's status, the walker's place, the world's time,
@@ -62,6 +70,7 @@ internal static class Hud
             w.Text("summary", run.Summary),
             InventoryFacts.Write(w, play.Inventory, play.Combat),
             SheetFacts.Write(w, vitals.Stats),
+            w.Text("screen", menu.Screen),
             w.Object("menu",
                 w.Flag("open", menu.Open),
                 w.Flag("resumable", menu.Resumable),

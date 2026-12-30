@@ -162,7 +162,7 @@ public sealed class MovingAndRecoveryTests
             Assert.False(playTime.Goes);
 
             // Hold crouch -> OnFoot.AboutTo wakes the waiting world!
-            walker.ReadInput([RidersHost.KeyDown(KeyboardControl.ControlLeft)], Step, worldHeld: true);
+            walker.Crouch(true, fromHold: true);
             Assert.True(walker.OnFoot.AboutTo);
             Assert.True(playTime.Goes);
 
@@ -179,7 +179,8 @@ public sealed class MovingAndRecoveryTests
             Assert.InRange(walker.Feet.Z, -3.5f, -1.5f);
 
             // Stop walking and release crouch while under the low ceiling.
-            walker.ReadInput([RidersHost.KeyUp(KeyboardControl.KeyW), RidersHost.KeyUp(KeyboardControl.ControlLeft)], Step);
+            walker.ReadInput([RidersHost.KeyUp(KeyboardControl.KeyW)], Step);
+            walker.Crouch(false, fromHold: true);
             moveMag = 0f;
             Assert.True(walker.OnFoot.AboutTo);
             Assert.True(playTime.Goes);

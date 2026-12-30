@@ -15,8 +15,9 @@ namespace RustyRiders.Game.Input;
 
 /// <summary>
 /// Composes Engine <see cref="PlayerControls"/>, Rusty Worlds <see cref="WorldsActions"/> and <see cref="Presses"/>
-/// for Rift Riders gameplay: every keyboard key, mouse button, scroll wheel notch and gamepad button goes through the
-/// same named action list, readiness checks, refusal reporting and early-press buffer.
+/// for Rift Riders gameplay and screens: every keyboard key, mouse button, scroll wheel notch and gamepad button
+/// (including jump, crouch, sprint, menu, inventory and character sheet) goes through the same named action list,
+/// readiness checks, refusal reporting and early-press buffer.
 /// </summary>
 internal sealed class RidersActions : IDisposable
 {
@@ -47,7 +48,13 @@ internal sealed class RidersActions : IDisposable
         TimeTuning timeTuning,
         Action onToggleFlight,
         Action onRestart,
-        Action onSceneSwitched)
+        Action onSceneSwitched,
+        Action onBuildStarted,
+        Action onToggleMenu,
+        Action onToggleInventory,
+        Action onToggleSheet,
+        Func<bool> canToggleMenu,
+        Func<bool> canToggleOverlay)
     {
         this.scenes = scenes;
         this.walker = walker;
@@ -62,7 +69,7 @@ internal sealed class RidersActions : IDisposable
             Held = () => playTime.HeldBy is string by ? $"The world is held by {by}." : null,
             Time = playTime,
         };
-        RegisterActions(onToggleFlight, onRestart, onSceneSwitched);
+        RegisterActions(onToggleFlight, onRestart, onSceneSwitched, onBuildStarted, onToggleMenu, onToggleInventory, onToggleSheet, canToggleMenu, canToggleOverlay);
 
         presses = new Presses(Ask, actions.WouldRefuse)
         {
@@ -76,7 +83,7 @@ internal sealed class RidersActions : IDisposable
     internal Presses Presses => presses;
     internal Refusal? LastRefusal { get; private set; }
 
-    /// <summary>Asks for one named gameplay action through the shared action list.</summary>
+    /// <summary>Asks for one named gameplay or screen action through the shared action list.</summary>
     internal Refusal? Ask(Asked asked)
     {
         Refusal? refusal = actions.Ask(asked);
@@ -95,16 +102,56 @@ internal sealed class RidersActions : IDisposable
     /// Dispatches action edges already consumed into the shared <see cref="PlayerControls"/> in order through
     /// <see cref="Presses"/>.
     /// </summary>
-    internal bool Dispatch(Func<bool> shouldStop) => DispatchHappened(shouldStop);
+    internal bool Dispatch(Func<bool> shouldStop)
+    {
+        foreach (ActionEvent happened in controls.Happened)
+        {
+            // While flying, jump and crouch drive vertical flight in FlyingView rather than ground jumping/crouching.
+            if (walker.Flying && (happened.Action == walker.Input.Jump || happened.Action == walker.Input.Crouch || happened.Action == walker.Input.Sprint))
+                continue;
+            if (RidersControls.ResolveKey(happened.Action, walker.Input) is PlayerKey key)
+                presses.Take(key, happened.Edge);
+            if (shouldStop()) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Dispatches screen-toggle edges (<see cref="RidersControls.Menu"/>, <see cref="RidersControls.Inventory"/>,
+    /// <see cref="RidersControls.Sheet"/>) while a menu or overlay screen holds focus in <see cref="RidersControls.ScreenSet"/>.
+    /// </summary>
+    internal bool DispatchScreen(Func<bool> shouldStop)
+    {
+        foreach (ActionEvent happened in controls.Happened)
+        {
+            if (happened.Edge != ActionEdge.Pressed || !RidersControls.IsScreenAction(happened.Action))
+                continue;
+            if (RidersControls.Keys.TryGetValue(happened.Action, out PlayerKey? key))
+                Ask(key.Asks.First());
+            if (shouldStop()) return true;
+        }
+        return false;
+    }
 
     /// <summary>Advances buffered presses by one world step (or 0 when no step ran).</summary>
     internal void Stepped(double seconds) => presses.Stepped(seconds);
 
-    /// <summary>Takes gameplay keys away (menu, pause) so held and buffered presses never stick.</summary>
-    internal void Lose(string to)
+    /// <summary>
+    /// Takes gameplay keys away (menu, overlay screen, pause, background build or focus loss) so held and buffered
+    /// gameplay presses never stick. When <paramref name="keepScreenControls"/> is true, <see cref="RidersControls.ScreenSet"/>
+    /// remains live so keyboard and gamepad screen toggles can close the open screen.
+    /// </summary>
+    internal void Lose(string to, bool keepScreenControls = false)
     {
-        controls.DropAll();
-        controls.Live(null);
+        if (keepScreenControls)
+        {
+            controls.Live(RidersControls.ScreenSet);
+        }
+        else
+        {
+            controls.DropAll();
+            controls.Live(null);
+        }
         presses.Lose(to);
     }
 
@@ -135,8 +182,60 @@ internal sealed class RidersActions : IDisposable
 
     public void Dispose() { } // shared PlayerControls is owned and disposed by Walker.Input
 
-    private void RegisterActions(Action onToggleFlight, Action onRestart, Action onSceneSwitched)
+    private void RegisterActions(
+        Action onToggleFlight,
+        Action onRestart,
+        Action onSceneSwitched,
+        Action onBuildStarted,
+        Action onToggleMenu,
+        Action onToggleInventory,
+        Action onToggleSheet,
+        Func<bool> canToggleMenu,
+        Func<bool> canToggleOverlay)
     {
+        actions.Add(new PlayerAction("jump", "Jump.", _ => walker.Jump())
+        {
+            Plain = true,
+            Takes = "airborne",
+            Refuses = _ => RefuseBodyControl()
+                ?? (walker.Airborne || walker.JumpPending ? new Refusal(RefusalKind.NotReady, "Already airborne.") : null),
+        });
+        actions.Add(new PlayerAction("crouch", "Crouch or stand up.", asked =>
+        {
+            bool fromHold = walker.Input.Crouch is not InputAction crouch || !controls.IsSwitched(crouch);
+            if (asked.To is "down") walker.Crouch(true, fromHold);
+            else if (asked.To is "up") walker.Crouch(false, fromHold);
+            else walker.ToggleCrouch();
+        })
+        {
+            Plain = true,
+            On = ActsOn.AChoice,
+            Choices = () => ["down", "up"],
+            Takes = "stance",
+            WhileHeld = true,
+            Refuses = asked => asked.To is "up"
+                ? null
+                : playTime.HeldBy is string by
+                    ? new Refusal(RefusalKind.QuestionWaiting, $"The world is held by {by}.")
+                    : RefuseBodyControl(),
+        });
+        actions.Add(new PlayerAction("sprint", "Sprint or walk.", asked =>
+        {
+            if (asked.To is "on") walker.Sprint(true);
+            else if (asked.To is "off") walker.Sprint(false);
+            else walker.ToggleSprint();
+        })
+        {
+            Plain = true,
+            On = ActsOn.AChoice,
+            Choices = () => ["on", "off"],
+            WhileHeld = true,
+            Refuses = asked => asked.To is "off"
+                ? null
+                : playTime.HeldBy is string by
+                    ? new Refusal(RefusalKind.QuestionWaiting, $"The world is held by {by}.")
+                    : RefuseBodyControl(),
+        });
         actions.Add(new PlayerAction("attack", "Use the weapon in hand.", _ => play.Combat.Use())
         {
             Plain = true,
@@ -191,29 +290,55 @@ internal sealed class RidersActions : IDisposable
             WhileHeld = true,
             Refuses = _ => playTime.HeldFast is string by ? new Refusal(RefusalKind.QuestionWaiting, $"The world is held by {by}.") : null,
         });
+        actions.Add(new PlayerAction("menu", "Open or close the game menu, or close an open screen.", _ => onToggleMenu())
+        {
+            Plain = true,
+            WhileHeld = true,
+            Refuses = _ => scenes.Building ? new Refusal(RefusalKind.QuestionWaiting, "The world is held by building.")
+                : !canToggleMenu() ? new Refusal(RefusalKind.AgainstTheRules, "Start a run from the menu first.") : null,
+        });
+        actions.Add(new PlayerAction("inventory", "Open or close the inventory screen.", _ => onToggleInventory())
+        {
+            Plain = true,
+            WhileHeld = true,
+            Refuses = _ => scenes.Building ? new Refusal(RefusalKind.QuestionWaiting, "The world is held by building.")
+                : !canToggleOverlay() ? new Refusal(RefusalKind.AgainstTheRules, "Close the menu first.") : null,
+        });
+        actions.Add(new PlayerAction("sheet", "Open or close the character sheet screen.", _ => onToggleSheet())
+        {
+            Plain = true,
+            WhileHeld = true,
+            Refuses = _ => scenes.Building ? new Refusal(RefusalKind.QuestionWaiting, "The world is held by building.")
+                : !canToggleOverlay() ? new Refusal(RefusalKind.AgainstTheRules, "Close the menu first.") : null,
+        });
         actions.Add(new PlayerAction("toggle-flight", "Toggle free flight.", _ => onToggleFlight()) { Plain = true });
         actions.Add(new PlayerAction("restart", "Restart the current scene.", _ => onRestart()) { Plain = true, WhileHeld = true });
         actions.Add(new PlayerAction("toggle-gallery", "Toggle the converted-art gallery.", _ => { scenes.ToggleGallery(); onSceneSwitched(); }) { Plain = true, WhileHeld = true });
         actions.Add(new PlayerAction("toggle-range", "Toggle the combat test range.", _ => { scenes.ToggleRange(play.Mechanics); onSceneSwitched(); }) { Plain = true, WhileHeld = true });
-        actions.Add(new PlayerAction("next-seed", "Build the next level seed.", _ => scenes.NextSeed())
+        actions.Add(new PlayerAction("next-seed", "Build the next level seed.", _ => { scenes.NextSeed(); onBuildStarted(); })
         {
             Plain = true,
             WhileHeld = true,
             Refuses = _ => scenes.ShowingLevel ? null : new Refusal(RefusalKind.AgainstTheRules, "Not in a level."),
         });
-        actions.Add(new PlayerAction("next-build", "Build the level with the next geometry build.", _ => scenes.NextBuild())
+        actions.Add(new PlayerAction("next-build", "Build the level with the next geometry build.", _ => { scenes.NextBuild(); onBuildStarted(); })
         {
             Plain = true,
             WhileHeld = true,
             Refuses = _ => scenes.ShowingLevel ? null : new Refusal(RefusalKind.AgainstTheRules, "Not in a level."),
         });
-        actions.Add(new PlayerAction("next-floor-texture", "Build the level with the next floor texture.", _ => scenes.NextFloorTexture())
+        actions.Add(new PlayerAction("next-floor-texture", "Build the level with the next floor texture.", _ => { scenes.NextFloorTexture(); onBuildStarted(); })
         {
             Plain = true,
             WhileHeld = true,
             Refuses = _ => scenes.ShowingLevel ? null : new Refusal(RefusalKind.AgainstTheRules, "Not in a level."),
         });
     }
+
+    private Refusal? RefuseBodyControl() =>
+        walker.Flying ? new Refusal(RefusalKind.AgainstTheRules, "Cannot do that while flying.")
+        : play.Vitals.Stats.Effects.Stunned ? new Refusal(RefusalKind.NotReady, "Stunned.")
+        : null;
 
     private Refusal? RefuseCombatReady() =>
         !scenes.CombatActive ? new Refusal(RefusalKind.AgainstTheRules, "Combat actions are not available here.")
@@ -249,17 +374,6 @@ internal sealed class RidersActions : IDisposable
         play.Busy ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
         : play.Inventory.Weapons.Count <= 1 ? new Refusal(RefusalKind.AgainstTheRules, "No other weapon carried.")
         : null;
-
-    private bool DispatchHappened(Func<bool> shouldStop)
-    {
-        foreach (ActionEvent happened in controls.Happened)
-        {
-            if (RidersControls.Keys.TryGetValue(happened.Action, out PlayerKey? key))
-                presses.Take(key, happened.Edge);
-            if (shouldStop()) return true;
-        }
-        return false;
-    }
 
     private void RecordRefusal(Asked asked, Refusal why)
     {

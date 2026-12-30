@@ -9,7 +9,7 @@ screen is a claim to a C# owner. The product project selects this directory and 
 
 | Module | Owns |
 | --- | --- |
-| `main.js` | Composition, main/pause menu and screen navigation, focus and pause (`Esc` menu, `I`/`C` screens, `` ` `` / `F2` developer console); registers the title font from the facts |
+| `main.js` | Composition, main/pause menu and overlay screen presentation (`facts.menu.open`, `facts.screen`), cursor/interaction focus and developer console keys (`` ` `` / `F2`); registers the title font from the facts |
 | `menu-screen.js` | Main and pause menu: Play/Resume/Restart Rift Run plus Debug & Test options (Combat Range, Art Gallery, FP arm rig selector, Developer Console) |
 | `developer.js` | Engine developer shell (Console, Workbench, Main/Off grip views, Scene, Metrics) opened on `` ` `` or `F2` |
 | `hud.js` | The in-view HUD: vitals, hands, the chase banner, the world-time ring, notice, prompt, action, rift label, run summary, the developer block with the controls |
@@ -19,8 +19,10 @@ screen is a claim to a C# owner. The product project selects this directory and 
 | `pause.js` | The pause request flow (from rusty-hotel) |
 | `riders.css` | The look: the functional layer from its tokens, and where each ornament is pinned |
 
-A screen pauses the game through the Engine lifecycle port while it is open, and gives focus back to play when it
-closes. Its claims still reach C# while paused (`HandlePausedIntents`).
+Menu, inventory and character sheet open/close are owned in C# through Engine `PlayerControls` (`RidersControls` /
+`RidersActions`) and registered with `PlayTime.Screen(..., Behind.Held)`. The DOM companion observes `facts.menu.open`
+and `facts.screen` (`"inventory"`, `"sheet"`, or `""`) and unlocks the cursor while keeping gameplay key/gamepad
+delivery alive for overlay screens. Claims still reach C# while paused (`HandlePausedIntents`).
 
 ## Facts and intents
 
@@ -33,7 +35,7 @@ closes. Its claims still reach C# while paused (`HandlePausedIntents`).
     `content/mechanics/damage.json`); the UI turns a name into `art/icons/<name>.png`.
 - **Intents.** Declared in the project as `RustyEngineProductInputIntent`; an undeclared intent is dropped by the host:
   - `riders.inventory` (`riders.inventory.v1`): `{ action, index }` with `action` one of `hold`, `wear`, `takeOff` or `use` (`Run/Play.HandleIntents`).
-  - `riders.menu` (`riders.menu.v1`): `{ action, rig? }` with `action` one of `play`, `resume`, `restart`, `range`, `gallery`, `armRig`, `openMenu` or `quit` (`RustyRidersProduct.HandleMenuIntents`).
+  - `riders.menu` (`riders.menu.v1`): `{ action, rig? }` with `action` one of `play`, `resume`, `restart`, `range`, `gallery`, `armRig`, `openMenu`, `openInventory`, `openSheet`, `toggleInventory`, `toggleSheet`, `closeScreen` or `quit` (`RustyRidersProduct.HandleMenuIntents`).
 
 ## Look: function first, ornaments on top
 

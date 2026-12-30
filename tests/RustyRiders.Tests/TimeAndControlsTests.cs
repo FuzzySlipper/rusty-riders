@@ -1,6 +1,8 @@
 using Rusty.Engine;
 using RustyRiders.Game;
 using RustyRiders.Game.Input;
+using RustyRiders.Game.Ui;
+using RustyWorlds.Moving;
 using RustyWorlds.Playing;
 
 namespace RustyRiders.Tests;
@@ -461,6 +463,328 @@ public sealed class TimeAndControlsTests
             driver.Tick(input: RidersHost.PointerUp(PointerButton.Primary));
             Assert.Equal(RefusalKind.AgainstTheRules, product.Play.LastRefusal?.Kind);
             Assert.Contains("Charge", product.Play.Combat.Hud().Notice, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(0d, driver.GameplayRate);
+        });
+    }
+
+    [Fact]
+    public void Jump_crouch_and_sprint_route_through_shared_actions_and_respect_rebinding()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            // 1. Direct shared Actions requests drive jump, crouch and sprint on the walker without raw keys.
+            Assert.Null(product.Input.Ask(new Asked("crouch", "down")));
+            Assert.True(product.Walker.OnFoot.WantsCrouch);
+            Assert.True(product.Walker.OnFoot.AboutTo);
+            for (int i = 0; i < 4; i++) driver.Tick();
+            Assert.Equal(CharacterStance.Crouched, product.Walker.Motion.Stance);
+
+            Assert.Null(product.Input.Ask(new Asked("crouch", "up")));
+            for (int i = 0; i < 4; i++) driver.Tick();
+            Assert.Equal(CharacterStance.Standing, product.Walker.Motion.Stance);
+
+            Assert.Null(product.Input.Ask(new Asked("sprint", "on")));
+            Assert.True(product.Walker.OnFoot.SprintOn);
+            Assert.Null(product.Input.Ask(new Asked("sprint", "off")));
+            Assert.False(product.Walker.OnFoot.SprintOn);
+
+            Assert.Null(product.Input.Ask(new Asked("jump")));
+            Assert.True(product.Walker.JumpPending);
+            driver.Tick();
+            driver.Tick();
+            Assert.True(product.Walker.Airborne);
+            for (int i = 0; i < 120 && product.Walker.Airborne; i++) driver.Tick();
+            Assert.False(product.Walker.Airborne);
+
+            // 2. Rebind jump, crouch and sprint in PlayerControls: new keys drive the walker, old defaults do not fire.
+            string jumpName = product.Walker.Input.Jump!.Name;
+            string crouchName = product.Walker.Input.Crouch!.Name;
+            string sprintName = product.Walker.Input.Sprint!.Name;
+
+            Assert.True(product.Input.Controls.TryBind(jumpName, "key-j", PlayerBindingClash.Refuse, out string? jumpErr), jumpErr);
+            Assert.True(product.Input.Controls.TryBind(crouchName, "key-z", PlayerBindingClash.Refuse, out string? crouchErr), crouchErr);
+            Assert.True(product.Input.Controls.TryBind(sprintName, "key-x", PlayerBindingClash.Refuse, out string? sprintErr), sprintErr);
+
+            // Old defaults (Space, ControlLeft, ShiftLeft) must no longer fire.
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Space), RidersHost.KeyDown(KeyboardControl.ControlLeft), RidersHost.KeyDown(KeyboardControl.ShiftLeft)]);
+            driver.Tick(input: [RidersHost.KeyUp(KeyboardControl.Space), RidersHost.KeyUp(KeyboardControl.ControlLeft), RidersHost.KeyUp(KeyboardControl.ShiftLeft)]);
+            Assert.False(product.Walker.Airborne);
+            Assert.False(product.Walker.JumpPending);
+            Assert.False(product.Walker.OnFoot.WantsCrouch);
+            Assert.False(product.Walker.OnFoot.SprintOn);
+            Assert.Equal(0d, driver.GameplayRate);
+
+            // New crouch binding (KeyZ) crouches while held and stands on release.
+            driver.Tick(input: RidersHost.KeyDown(KeyboardControl.KeyZ));
+            Assert.True(product.Walker.OnFoot.WantsCrouch);
+            for (int i = 0; i < 4; i++) driver.Tick();
+            Assert.Equal(CharacterStance.Crouched, product.Walker.Motion.Stance);
+            driver.Tick(input: RidersHost.KeyUp(KeyboardControl.KeyZ));
+            for (int i = 0; i < 4; i++) driver.Tick();
+            Assert.Equal(CharacterStance.Standing, product.Walker.Motion.Stance);
+
+            // New sprint binding (KeyX) toggles sprint while held and clears on release.
+            driver.Tick(input: RidersHost.KeyDown(KeyboardControl.KeyX));
+            Assert.True(product.Walker.OnFoot.SprintOn);
+            driver.Tick(input: RidersHost.KeyUp(KeyboardControl.KeyX));
+            Assert.False(product.Walker.OnFoot.SprintOn);
+
+            // New jump binding (KeyJ) jumps and lands cleanly.
+            driver.Tick(input: RidersHost.KeyDown(KeyboardControl.KeyJ));
+            driver.Tick(input: RidersHost.KeyUp(KeyboardControl.KeyJ));
+            Assert.True(product.Walker.Airborne);
+            for (int i = 0; i < 120 && product.Walker.Airborne; i++) driver.Tick();
+            Assert.False(product.Walker.Airborne);
+            Assert.Equal(0d, driver.GameplayRate);
+        });
+    }
+
+    [Fact]
+    public void Menu_inventory_and_sheet_use_shared_actions_gamepad_defaults_and_PlayTime_Screen()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+
+            // Initial menu registers as a PlayTime.Screen ("menu", Behind.Held).
+            Assert.True(product.InMenu);
+            Assert.Equal("menu", product.PlayTime.HeldBy);
+            Assert.Equal("menu", product.PlayTime.HeldFast);
+            Assert.Equal(0d, driver.GameplayRate);
+
+            driver.EnterPlayAndSettle();
+            Assert.False(product.InMenu);
+            Assert.Equal(ActiveScreen.None, product.OpenScreen);
+            Assert.Null(product.PlayTime.HeldBy);
+
+            // 1. Open and close Inventory via keyboard (KeyI) and gamepad (Button8), registering PlayTime.Screen("inventory").
+            driver.Tick(input: RidersHost.KeyDown(KeyboardControl.KeyW));
+            Assert.Equal(1d, driver.GameplayRate);
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyI), RidersHost.KeyUp(KeyboardControl.KeyI)]);
+            Assert.Equal(ActiveScreen.Inventory, product.OpenScreen);
+            Assert.Equal("inventory", product.OpenScreenId);
+            Assert.Equal("inventory", product.PlayTime.HeldBy);
+            Assert.Equal("inventory", product.PlayTime.HeldFast);
+            Assert.Equal(ControlFocus.Screen, product.Walker.Focus);
+            Assert.Equal(0d, driver.GameplayRate);
+
+            double worldFrozenInInventory = product.WorldSeconds;
+            // v1 inventory intent still works while inventory holds the world.
+            driver.Tick(input: RidersHost.InventoryIntent("hold", 1));
+            Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            Assert.Equal(worldFrozenInInventory, product.WorldSeconds);
+            Assert.Equal(0d, driver.GameplayRate);
+
+            // Gamepad Inventory button (Button8) closes Inventory cleanly; previously held KeyW does not ghost-walk.
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button8), RidersHost.ControllerButtonUp(ControllerButton.Button8)]);
+            Assert.Equal(ActiveScreen.None, product.OpenScreen);
+            Assert.Null(product.PlayTime.HeldBy);
+            Assert.Equal(ControlFocus.World, product.Walker.Focus);
+            driver.Tick();
+            Assert.Equal(0d, driver.GameplayRate);
+            Assert.Equal(worldFrozenInInventory, product.WorldSeconds);
+            driver.Tick(input: RidersHost.KeyUp(KeyboardControl.KeyW));
+
+            // 2. Open Character Sheet via gamepad default (Button12), verify PlayTime.Screen("sheet"), close via Menu (Button9 / Esc).
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button12), RidersHost.ControllerButtonUp(ControllerButton.Button12)]);
+            Assert.Equal(ActiveScreen.Sheet, product.OpenScreen);
+            Assert.Equal("sheet", product.OpenScreenId);
+            Assert.Equal("sheet", product.PlayTime.HeldBy);
+            Assert.Equal("sheet", product.PlayTime.HeldFast);
+            Assert.Equal(ControlFocus.Screen, product.Walker.Focus);
+            Assert.Equal(0d, driver.GameplayRate);
+
+            // Gamepad Menu (Button9) closes the open overlay screen first rather than opening the menu underneath.
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button9), RidersHost.ControllerButtonUp(ControllerButton.Button9)]);
+            Assert.Equal(ActiveScreen.None, product.OpenScreen);
+            Assert.False(product.InMenu);
+            Assert.Equal(ControlFocus.World, product.Walker.Focus);
+
+            // 3. Open and close Game Menu via shared Menu action (Escape & gamepad Button9) and via v1 intent.
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button9), RidersHost.ControllerButtonUp(ControllerButton.Button9)]);
+            Assert.True(product.InMenu);
+            Assert.Equal("menu", product.PlayTime.HeldBy);
+            Assert.Equal(ControlFocus.Screen, product.Walker.Focus);
+            Assert.Equal(0d, driver.GameplayRate);
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Escape), RidersHost.KeyUp(KeyboardControl.Escape)]);
+            Assert.False(product.InMenu);
+            Assert.Equal(ControlFocus.World, product.Walker.Focus);
+
+            // Keyboard KeyC opens Sheet and v1 menu intent closeScreen closes it cleanly.
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyC), RidersHost.KeyUp(KeyboardControl.KeyC)]);
+            Assert.Equal(ActiveScreen.Sheet, product.OpenScreen);
+            driver.Tick(input: RidersHost.MenuIntent("closeScreen"));
+            Assert.Equal(ActiveScreen.None, product.OpenScreen);
+            Assert.Equal(ControlFocus.World, product.Walker.Focus);
+        });
+    }
+
+    [Fact]
+    public void Background_build_hold_freezes_time_clears_held_and_buffered_inputs_and_restores_on_entry()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        (RustyRidersProduct product, RidersHost.Driver driver) = host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            RustyRidersProduct created = new(engine, jobs);
+            RidersHost.Driver d = new(engine, created);
+            d.EnterPlayAndSettle();
+            return (created, d);
+        });
+
+        try
+        {
+            int initialSeed = host.Call(_ =>
+            {
+                // Select Rift Blade, hold W (walking), start a swing, and buffer a follow-up attack during recovery.
+                driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit2), RidersHost.KeyUp(KeyboardControl.Digit2)]);
+                driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyW), RidersHost.PointerDown(PointerButton.Primary)]);
+                driver.Tick(input: RidersHost.PointerUp(PointerButton.Primary));
+                for (int i = 0; i < 20; i++) driver.Tick();
+                driver.Tick(input: RidersHost.PointerDown(PointerButton.Primary));
+                Assert.Equal(new Asked("attack"), product.Input.Presses.Kept);
+                Assert.True(product.Walker.Input.Physical.Held(KeyboardControl.KeyW));
+
+                int seedBefore = product.Scenes.Seed;
+
+                // Press N (next-seed) while W is still held: background build starts, world holds, and ALL gameplay input clears immediately.
+                driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyN), RidersHost.KeyUp(KeyboardControl.KeyN)]);
+                Assert.True(product.Scenes.Building);
+                Assert.Equal("building", product.PlayTime.HeldBy);
+                Assert.Equal(0d, driver.GameplayRate);
+                Assert.Equal(ControlFocus.Suspended, product.Walker.Focus);
+                Assert.False(product.Walker.Input.Physical.Held(KeyboardControl.KeyW));
+                Assert.Null(product.Input.Presses.Kept);
+                Assert.False(product.Walker.JumpPending);
+                return seedBefore;
+            });
+
+            double frozenWorld = product.WorldSeconds;
+            ulong actionsAtBuildStart = product.Play.Combat.ActionCount;
+
+            // Pump across separate Engine host calls so Engine deferred WalkGrid derivation publishes between calls,
+            // injecting gameplay inputs while the build is pending to verify time stays frozen and nothing accumulates.
+            int buildingTicks = 0;
+            for (int i = 0; i < 600 && product.Scenes.Building; i++)
+            {
+                bool stillBuilding = host.Call(_ =>
+                {
+                    buildingTicks++;
+                    driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyW), RidersHost.KeyDown(KeyboardControl.Space), RidersHost.PointerDown(PointerButton.Primary), RidersHost.KeyDown(KeyboardControl.KeyT)]);
+                    if (product.Scenes.Building)
+                    {
+                        Assert.Equal("building", product.PlayTime.HeldBy);
+                        Assert.Equal(0d, driver.GameplayRate);
+                        Assert.Equal(frozenWorld, product.WorldSeconds);
+                        Assert.Equal(ControlFocus.Suspended, product.Walker.Focus);
+                        Assert.False(product.Walker.JumpPending);
+                        Assert.Null(product.Input.Presses.Kept);
+                        Assert.Equal(actionsAtBuildStart, product.Play.Combat.ActionCount);
+                    }
+                    return product.Scenes.Building;
+                });
+                if (stillBuilding) Thread.Sleep(5);
+            }
+
+            host.Call(_ =>
+            {
+                Assert.True(buildingTicks > 0, "Expected at least one frame while background build was pending.");
+                Assert.False(product.Scenes.Building, "Background build should finish and enter the next level.");
+                Assert.NotEqual(initialSeed, product.Scenes.Seed);
+
+                // Controls restore cleanly on entry; settle landing onto floor and verify zero ghost walk or buffered input.
+                Assert.Equal(ControlFocus.World, product.Walker.Focus);
+                for (int i = 0; i < 20 && product.Walker.Airborne; i++) driver.Tick();
+                driver.Tick();
+                Assert.Equal(0d, driver.GameplayRate);
+                Assert.Null(product.Input.Presses.Kept);
+                Assert.Equal(actionsAtBuildStart, product.Play.Combat.ActionCount);
+
+                // Fresh gameplay input works normally after the build completes.
+                driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyW)]);
+                Assert.Equal(1d, driver.GameplayRate);
+                driver.Tick(input: [RidersHost.KeyUp(KeyboardControl.KeyW)]);
+                Assert.Equal(0d, driver.GameplayRate);
+            });
+        }
+        finally
+        {
+            host.Call(_ => product.Dispose());
+        }
+    }
+
+    [Fact]
+    public void Buffered_world_use_late_in_weapon_recovery_executes_on_first_free_step()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            // Place a medkit pickup directly within reach at the player's feet and record initial inventory count.
+            int countBefore = product.Play.Inventory.Ready?.Count ?? 0;
+            product.Play.Pickups.Place(product.Play.Items.Item("medkit")!, 1, product.Walker.Feet);
+            Assert.True(product.Play.Pickups.Prompt(product.Walker.Feet).Length > 0);
+
+            // Select Rift Blade (blade-slash: 0.45 s = 27 steps) and start a swing.
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit2), RidersHost.KeyUp(KeyboardControl.Digit2)]);
+            Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            driver.Tick(input: [RidersHost.PointerDown(PointerButton.Primary), RidersHost.PointerUp(PointerButton.Primary)]);
+            Assert.True(product.Play.Combat.Busy);
+
+            // Advance to 3 steps before weapon recovery ends (~0.05 s left, inside the 0.30 s buffer window).
+            for (int i = 0; i < 23; i++) driver.Tick();
+            Assert.True(product.Play.Combat.Busy);
+
+            // Tap and release Use (KeyE) late in recovery: pickup remains untaken while buffered in Presses.
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyE), RidersHost.KeyUp(KeyboardControl.KeyE)]);
+            Assert.True(product.Play.Combat.Busy);
+            Assert.False(product.Play.Using);
+            Assert.Equal(countBefore, product.Play.Inventory.Ready?.Count ?? 0);
+            Assert.True(product.Play.Pickups.Prompt(product.Walker.Feet).Length > 0);
+            Assert.Equal(new Asked("use"), product.Input.Presses.Kept);
+
+            // Step without any further press: pickup stays on the ground until recovery finishes, then is taken on the exact first free step.
+            bool takenOnFirstFreeStep = false;
+            for (int i = 0; i < 10; i++)
+            {
+                driver.Tick();
+                Assert.Equal(1d, driver.GameplayRate);
+                if (product.Play.Combat.Busy)
+                {
+                    Assert.Equal(countBefore, product.Play.Inventory.Ready?.Count ?? 0);
+                    Assert.True(product.Play.Pickups.Prompt(product.Walker.Feet).Length > 0);
+                    Assert.Equal(new Asked("use"), product.Input.Presses.Kept);
+                }
+                else
+                {
+                    Assert.Equal(countBefore + 1, product.Play.Inventory.Ready?.Count ?? 0);
+                    Assert.Equal("", product.Play.Pickups.Prompt(product.Walker.Feet));
+                    Assert.True(product.Play.Using);
+                    Assert.Null(product.Input.Presses.Kept);
+                    takenOnFirstFreeStep = true;
+                    break;
+                }
+            }
+            Assert.True(takenOnFirstFreeStep, "Expected buffered Use to take the pickup on the exact first free step after weapon recovery.");
+
+            // Let the pickup use duration finish -> world re-holds cleanly at 0.
+            for (int i = 0; i < 50 && product.Play.Using; i++) driver.Tick();
+            Assert.False(product.Play.Using);
             Assert.Equal(0d, driver.GameplayRate);
         });
     }

@@ -42,6 +42,7 @@ internal sealed class Walker : IDisposable
     private ulong commandSequence;
     private float stepTravelled;
     private float? stepLandedSpeed;
+    private bool jumpPending;
 
     internal Walker(IEngineContext engine, WalkerTuning tuning, HeadBobTuning bobbing, IWalkScene scene)
     {
@@ -95,6 +96,8 @@ internal sealed class Walker : IDisposable
             },
             FieldOfViewDegrees = tuning.FieldOfViewDegrees,
             MovesCamera = true,
+            CrouchSwitching = PlayerActionSwitching.Hold,
+            SprintSwitching = PlayerActionSwitching.Hold,
             Sets = [RidersControls.PlaySet],
         }, RidersControls.All);
 
@@ -120,6 +123,8 @@ internal sealed class Walker : IDisposable
     internal LookState LookState => view.Look;
     /// <summary>Walking off the ground: in a jump or a fall.</summary>
     internal bool Airborne => !Flying && !Motion.Grounded;
+    /// <summary>Whether a jump was requested through the shared action vocabulary and awaits the next step.</summary>
+    internal bool JumpPending => jumpPending;
     internal Vector3 Position { get; private set; }
     internal CharacterMotion Motion { get; private set; }
     internal float Height => Motion.Stance == CharacterStance.Crouched ? tuning.CrouchedHeight : tuning.Height;
@@ -134,26 +139,49 @@ internal sealed class Walker : IDisposable
     /// <summary>The camera's head bob now (developer readout).</summary>
     internal (float Side, float Up, float RollDegrees) Bob => bob.Now();
 
-    /// <summary>Updates <see cref="StickControl"/> focus ownership and live walking keys.</summary>
+    /// <summary>Updates <see cref="StickControl"/> focus ownership and live control sets.</summary>
     internal void SetFocus(ControlFocus focus, Presses? presses = null, string? ownerName = null)
     {
         stick.SetFocus(focus, Input, presses, ownerName);
-        if (focus is ControlFocus.World or ControlFocus.ExternalView)
-            Input.Controls.Live(RidersControls.PlaySet);
-        else
-            Input.Controls.Live(null);
+        Input.Controls.Live(focus switch
+        {
+            ControlFocus.World or ControlFocus.ExternalView => RidersControls.PlaySet,
+            ControlFocus.Screen => RidersControls.ScreenSet,
+            _ => null,
+        });
 
         if (focus != ControlFocus.World)
+        {
+            jumpPending = false;
             onFoot.ReleaseInput();
+        }
     }
+
+    /// <summary>Queues a jump for the next admitted character step.</summary>
+    internal void Jump() => jumpPending = true;
+
+    /// <summary>Clears any queued jump (on focus loss, flight, build hold or scene switch).</summary>
+    internal void ClearJump() => jumpPending = false;
+
+    /// <summary>Sets crouch intent through <see cref="OnFoot"/>.</summary>
+    internal void Crouch(bool down, bool fromHold = false) => onFoot.Crouch(down, fromHold);
+
+    /// <summary>Toggles crouch intent through <see cref="OnFoot"/>.</summary>
+    internal void ToggleCrouch() => onFoot.ToggleCrouch();
+
+    /// <summary>Sets sprint intent through <see cref="OnFoot"/>.</summary>
+    internal void Sprint(bool on) => onFoot.Sprint(on);
+
+    /// <summary>Toggles sprint intent through <see cref="OnFoot"/>.</summary>
+    internal void ToggleSprint() => onFoot.ToggleSprint();
 
     /// <summary>Begins one host update so split event slices consume stick elapsed time at most once.</summary>
     internal void BeginInput(float hostSeconds) => stick.BeginUpdate(hostSeconds);
 
     /// <summary>
     /// Consumes an update's events through <see cref="StickControl"/> on host time, turning <see cref="FirstPersonView"/>
-    /// or steering <see cref="FlyingView"/> according to <see cref="Focus"/>, and feeding held crouch/sprint intent to
-    /// <see cref="OnFoot"/> while on foot.
+    /// or steering <see cref="FlyingView"/> according to <see cref="Focus"/>. Jump, crouch and sprint edges are routed
+    /// through <see cref="RidersActions"/>.
     /// </summary>
     /// <param name="hostSeconds">Unscaled host seconds since the last update, so look keeps its speed while gameplay time holds or slows.</param>
     /// <param name="worldHeld">Whether the world is currently held/waiting.</param>
@@ -173,11 +201,7 @@ internal sealed class Walker : IDisposable
             return frame;
         }
         if (frame.Focus == ControlFocus.World)
-        {
             view.ApplyLook(Input, in frame, frame.IntervalConsumed, moving: frame.WorldMovement != Vector2.Zero);
-            onFoot.Crouch(frame.Raw.CrouchHeld, fromHold: true);
-            onFoot.Sprint(frame.Raw.SprintHeld);
-        }
         return frame;
     }
 
@@ -188,6 +212,7 @@ internal sealed class Walker : IDisposable
             flying.Return();
         else
             flying.Lift();
+        jumpPending = false;
         onFoot.ReleaseInput();
         stepTravelled = 0f;
         stepLandedSpeed = null;
@@ -209,6 +234,8 @@ internal sealed class Walker : IDisposable
         moveRules.MovementScale = canMove ? movementScale : 0f;
         Vector2 wish = canMove ? input.Movement : Vector2.Zero;
         Vector3 shove = externalVelocity * delta;
+        bool shouldJump = (jumpPressed || jumpPending) && canMove;
+        jumpPending = false;
 
         CharacterMotion before = Motion;
         MovePlan plan = onFoot.Prepare(baseline, before, wish, SurfaceGrip.Normal, delta, shove: shove);
@@ -227,7 +254,7 @@ internal sealed class Walker : IDisposable
                     default,
                     plan.Wish,
                     view.Look.YawRadians,
-                    jumpPressed && canMove,
+                    shouldJump,
                     input.JumpHeld,
                     plan.CrouchRequested,
                     plan.ExternalVelocity,
@@ -322,6 +349,7 @@ internal sealed class Walker : IDisposable
                 Vector3.Zero, Vector3.Zero, Quaternion.Identity, Vector3.Zero, Position.Y, Position.Y, 0, 0)
             : default(CharacterMotion) with { Stance = stance };
         onFoot.Place(stance);
+        jumpPending = false;
         view.Place(new LookState(yawDegrees * MathF.PI / 180f, pitchDegrees * MathF.PI / 180f));
         recovery.Invalidate();
         LastRecovery = null;
@@ -338,6 +366,7 @@ internal sealed class Walker : IDisposable
         Position = scene.SpawnFeet + Vector3.UnitY * (tuning.Height / 2f + baseline.Shape.ContactSkin);
         Motion = default;
         onFoot.Place(CharacterStance.Standing);
+        jumpPending = false;
         view.Place(new LookState(scene.SpawnYawDegrees * MathF.PI / 180f, 0f));
         recovery.Invalidate();
         LastRecovery = null;
@@ -350,6 +379,7 @@ internal sealed class Walker : IDisposable
     /// <summary>Releases held movement/stance inputs cleanly without moving the body.</summary>
     internal void ReleaseInput()
     {
+        jumpPending = false;
         Input.Physical.Clear();
         Input.Controls.DropAll();
         onFoot.ReleaseInput();

@@ -2,16 +2,15 @@ import { mountHud } from './hud.js';
 import { mountInventoryScreen } from './inventory-screen.js';
 import { mountSheetScreen } from './sheet-screen.js';
 import { mountMenuScreen } from './menu-screen.js';
-import { createPauseFlow } from './pause.js';
 import { createDeveloperShell } from './developer.js';
 
 /**
- * Composition, navigation and focus only. The HUD, main menu and each screen own their markup and drawing; the Engine
- * owns the canvas, pointer lock, input delivery, lifecycle and projection transport, and the C# owners own all game
- * state. The product opens on the Main Menu (`facts.menu.open`), Esc opens/closes the menu in play, I and C pause for
- * the inventory/character screens, and ` / ~ (or F2) docks the Engine developer console/workbench without pausing play.
+ * Composition, presentation and focus only. The HUD, main menu and each screen own their markup and drawing; the Engine
+ * owns the canvas, pointer lock, input delivery, lifecycle and projection transport; and the C# owners own all game and
+ * screen state (`facts.menu.open`, `facts.screen`). Keyboard and gamepad bindings for menu, inventory and character
+ * sheet flow through Engine `PlayerControls` and C# `RidersActions` + `PlayTime.Screen`, while `riders.menu.v1` and
+ * `riders.inventory.v1` intents stay preserved for clicks and pointer-lock release.
  */
-const SCREEN_KEYS = { KeyI: 'inventory', KeyC: 'sheet' };
 const DEVELOPER_KEYS = new Set(['Backquote', 'F2']);
 
 export function mountProductUi(root, context) {
@@ -45,17 +44,25 @@ export function mountProductUi(root, context) {
   let disposed = false;
   let latest = null;
   let mode = null;
+  let cursorMode = null;
 
+  const needsInterface = () => menuOpen || developer.isOpen;
   const needsCursor = () => menuOpen || screen !== null || developer.isOpen;
   const syncInteraction = (focus = false) => {
     if (disposed) return;
-    const next = needsCursor() ? 'interface' : 'gameplay';
-    const resuming = next === 'gameplay' && mode === 'interface';
-    if (next !== mode) {
-      mode = next;
-      context?.ui?.setInteractionMode?.(next);
+    const nextMode = needsInterface() ? 'interface' : 'gameplay';
+    const nextCursor = needsCursor() ? 'unlocked' : 'pointer-lock';
+    const resuming = (nextMode === 'gameplay' && mode === 'interface')
+      || (nextCursor === 'pointer-lock' && cursorMode === 'unlocked');
+    if (nextMode !== mode) {
+      mode = nextMode;
+      context?.ui?.setInteractionMode?.(nextMode);
     }
-    if (next === 'gameplay' && (focus || resuming)) context?.ui?.focusGameplay?.();
+    if (nextCursor !== cursorMode) {
+      cursorMode = nextCursor;
+      context?.ui?.setCursorMode?.(nextCursor);
+    }
+    if (nextMode === 'gameplay' && (focus || resuming || screen !== null)) context?.ui?.focusGameplay?.();
   };
 
   const enterPlayFromMenu = () => {
@@ -110,6 +117,7 @@ export function mountProductUi(root, context) {
   };
 
   const present = next => {
+    if (screen === next) return;
     for (const view of Object.values(screens)) view.leave();
     screen = next;
     foreground.hidden = next === null;
@@ -118,17 +126,6 @@ export function mountProductUi(root, context) {
     if (next !== null) {
       if (latest) screens[next].draw(latest);
       screens[next].enter();
-    }
-  };
-
-  const pause = createPauseFlow(context?.lifecycle, () => {});
-  const show = async next => {
-    if (disposed || pause.snapshot().pending) return;
-    if (next === null) {
-      if (await pause.resume() && !disposed) present(null);
-    } else {
-      present(next);
-      await pause.pause();
     }
   };
 
@@ -148,25 +145,19 @@ export function mountProductUi(root, context) {
       return;
     }
     if (event.code === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
       if (developer.isOpen) {
+        event.preventDefault();
+        event.stopPropagation();
         developer.close();
       } else if (screen !== null) {
-        void show(null);
+        event.preventDefault();
+        event.stopPropagation();
+        claimMenu({ action: 'closeScreen' });
       } else if (menuOpen) {
+        event.preventDefault();
+        event.stopPropagation();
         if (menuResumable) enterPlayFromMenu(), claimMenu({ action: 'resume' });
-      } else {
-        claimMenu({ action: 'openMenu' });
       }
-      return;
-    }
-    if (menuOpen || developer.isOpen) return;
-    const target = SCREEN_KEYS[event.code];
-    if (target && (screen === null || screen === target)) {
-      event.preventDefault();
-      event.stopPropagation();
-      void show(screen === target ? null : target);
     }
   };
 
@@ -202,13 +193,14 @@ export function mountProductUi(root, context) {
         menuHost.hidden = !menuOpen;
         hud.element.hidden = menuOpen && !menuResumable;
         if (changed) {
-          if (menuOpen && screen !== null) void show(null);
           syncInteraction();
           if (menuOpen) menu.focusPrimary();
         }
       }
       menu.draw(facts);
     }
+    const serverScreen = typeof facts.screen === 'string' && Object.hasOwn(screens, facts.screen) ? facts.screen : null;
+    present(menuOpen ? null : serverScreen);
     hud.draw(facts);
     if (screen !== null) screens[screen].draw(facts);
   };
@@ -224,7 +216,6 @@ export function mountProductUi(root, context) {
       disposed = true;
       clearTimeout(enterTimer);
       unsubscribe?.();
-      pause.dispose();
       developer.dispose();
       document.removeEventListener('keydown', onKey, true);
       document.removeEventListener('pointerlockchange', onPointerLockChange);
