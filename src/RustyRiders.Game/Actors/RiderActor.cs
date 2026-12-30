@@ -1,3 +1,4 @@
+using RustyRiders.Game.Actions;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Enemies;
 using RustyRiders.Game.Mechanics;
@@ -26,7 +27,7 @@ internal sealed class RiderActor(
     ReelValues reels,
     Enemy? enemy = null,
     TrainingDummy? dummy = null,
-    EnemyGuard? guardConfig = null)
+    GuardConfig? guardConfig = null)
 {
     internal static readonly ReelValues PlayerReels = new()
     {
@@ -59,7 +60,7 @@ internal sealed class RiderActor(
     internal ReelValues Reels { get; } = reels;
     internal Enemy? Enemy { get; } = enemy;
     internal TrainingDummy? Dummy { get; } = dummy;
-    internal EnemyGuard? GuardConfig { get; } = guardConfig;
+    internal GuardConfig? GuardConfig { get; set; } = guardConfig;
     internal float GuardBreath { get; set; } = guardConfig?.Breath ?? 100f;
     internal float GuardMaxBreath => GuardConfig?.Breath ?? 100f;
 

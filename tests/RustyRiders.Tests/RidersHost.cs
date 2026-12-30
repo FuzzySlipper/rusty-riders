@@ -34,18 +34,29 @@ internal static class RidersHost
     });
 
     /// <summary>Creates a headless Engine host backed by an explicit or auto-cleaned temporary persistence root.</summary>
-    internal static Session Create(string? persistenceRoot = null)
+    internal static Session Create(string? persistenceRoot = null, IReadOnlyDictionary<string, string>? contentOverrides = null)
     {
         bool owned = persistenceRoot is null;
         string root = persistenceRoot ?? Path.Combine(Path.GetTempPath(), $"rusty-riders-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> content = CheckedInContent.Value;
+        if (contentOverrides is { Count: > 0 })
+        {
+            Dictionary<string, ReadOnlyMemory<byte>> merged = new(CheckedInContent.Value, StringComparer.Ordinal);
+            foreach ((string key, string value) in contentOverrides)
+                merged[key] = Encoding.UTF8.GetBytes(value);
+            content = merged;
+        }
         EngineTestHost host = EngineTestHost.Create(new EngineTestHostOptions
         {
-            Content = CheckedInContent.Value,
+            Content = content,
             PersistenceRoot = root,
         });
         return new Session(host, root, owned);
     }
+
+    internal static string ReadCheckedInContent(string relativePath) =>
+        Encoding.UTF8.GetString(CheckedInContent.Value[relativePath].Span);
 
     internal sealed class Session(EngineTestHost host, string persistenceRoot, bool owned) : IDisposable
     {

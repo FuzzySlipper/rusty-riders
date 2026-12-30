@@ -12,7 +12,15 @@
       "icon": "blade",
       "weapon": {
         "action": "blade-slash",
-        "look": "rift-blade"
+        "look": "rift-blade",
+        "guard": {
+          "rises": 0.12,
+          "falls": 0.16,
+          "countsFrom": 0.75,
+          "covers": 65,
+          "breath": 100,
+          "costPerBlow": 20
+        }
       }
     },
     {
@@ -99,7 +107,15 @@
       "icon": "sigil",
       "weapon": {
         "action": "frost-nova",
-        "look": "frost-sigil"
+        "look": "frost-sigil",
+        "guard": {
+          "rises": 0.15,
+          "falls": 0.18,
+          "countsFrom": 0.8,
+          "covers": 80,
+          "breath": 90,
+          "costPerBlow": 25
+        }
       }
     },
     {

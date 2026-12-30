@@ -150,6 +150,7 @@ internal sealed class PhysicsProp
     private readonly Vector3 half;
     private Transform pose;
     private Vector3 linearVelocity;
+    private Vector3 angularVelocity;
 
     internal PhysicsProp(IEngineContext engine, PhysicsProps owner, ulong entity, ulong objectId, PropVisual visual,
         DynamicsBody body, Vector3 half, Transform rest)
@@ -172,6 +173,7 @@ internal sealed class PhysicsProp
     internal ulong Entity { get; }
     internal Vector3 Position => pose.Translation;
     internal float Speed => linearVelocity.Length();
+    internal Vector3 AngularVelocity => angularVelocity;
 
     /// <summary>Live oriented-cuboid AABB envelope for <see cref="Strikes"/> and <see cref="Blasts"/>.</summary>
     internal Breakable AsBreakable()
@@ -188,6 +190,7 @@ internal sealed class PhysicsProp
     {
         pose = readout.Transform;
         linearVelocity = readout.LinearVelocity;
+        angularVelocity = readout.AngularVelocity;
     }
 
     internal void Reset()
@@ -195,6 +198,7 @@ internal sealed class PhysicsProp
         engine.Dynamics.Reset(new DynamicsResetRequest(Body, Rest, Vector3.Zero, Vector3.Zero, false));
         pose = Rest;
         linearVelocity = Vector3.Zero;
+        angularVelocity = Vector3.Zero;
     }
 
     /// <summary>Applies a world-point impulse from a melee cleave, firearm shot or bolt at the contact location.</summary>

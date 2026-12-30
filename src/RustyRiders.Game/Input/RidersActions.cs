@@ -38,6 +38,7 @@ internal sealed class RidersActions : IDisposable
     private readonly Play play;
     private readonly PlayTime playTime;
     private readonly TimeTuning timeTuning;
+    private PlayerKey? activeAttackKey;
 
     internal RidersActions(
         IEngineContext engine,
@@ -109,8 +110,8 @@ internal sealed class RidersActions : IDisposable
             // While flying, jump and crouch drive vertical flight in FlyingView rather than ground jumping/crouching.
             if (walker.Flying && (happened.Action == walker.Input.Jump || happened.Action == walker.Input.Crouch || happened.Action == walker.Input.Sprint))
                 continue;
-            if (RidersControls.ResolveKey(happened.Action, walker.Input) is PlayerKey key)
-                presses.Take(key, happened.Edge);
+            PlayerKey? key = ResolveKey(happened.Action, happened.Edge);
+            if (key is not null) presses.Take(key, happened.Edge);
             if (shouldStop()) return true;
         }
         return false;
@@ -152,6 +153,7 @@ internal sealed class RidersActions : IDisposable
             controls.DropAll();
             controls.Live(null);
         }
+        activeAttackKey = null;
         presses.Lose(to);
     }
 
@@ -175,9 +177,23 @@ internal sealed class RidersActions : IDisposable
     internal void Forget()
     {
         controls.DropAll();
+        activeAttackKey = null;
         presses.Forget();
         LastRefusal = null;
         play.RecordRefusal(null);
+    }
+
+    private PlayerKey? ResolveKey(InputAction action, ActionEdge edge)
+    {
+        if (action == RidersControls.Attack)
+        {
+            if (edge == ActionEdge.Pressed)
+                return activeAttackKey = play.Combat.NeedsAttackRelease ? RidersControls.AttackDrawnKey : RidersControls.AttackOnceKey;
+            PlayerKey key = activeAttackKey ?? (play.Combat.NeedsAttackRelease ? RidersControls.AttackDrawnKey : RidersControls.AttackOnceKey);
+            activeAttackKey = null;
+            return key;
+        }
+        return RidersControls.ResolveKey(action, walker.Input);
     }
 
     public void Dispose() { } // shared PlayerControls is owned and disposed by Walker.Input
@@ -236,11 +252,44 @@ internal sealed class RidersActions : IDisposable
                     ? new Refusal(RefusalKind.QuestionWaiting, $"The world is held by {by}.")
                     : RefuseBodyControl(),
         });
-        actions.Add(new PlayerAction("attack", "Use the weapon in hand.", _ => play.Combat.Use())
+        actions.Add(new PlayerAction("attack", "Use the weapon in hand, releasing held casts or channels on let-go.", asked =>
+        {
+            if (asked.To is "release") play.Combat.ReleaseAttack();
+            else if (asked.To is "cancel") play.Combat.CancelHeld();
+            else play.Combat.Use();
+        })
         {
             Plain = true,
+            On = ActsOn.AChoice,
+            Choices = () => ["start", "release", "cancel"],
             Takes = CombatTakes,
-            Refuses = _ => RefuseCombatReady() ?? RefuseAttack(),
+            WhileHeld = true,
+            Refuses = asked => asked.To is "cancel"
+                ? null
+                : asked.To is "release"
+                    ? playTime.HeldBy is string heldBy
+                        ? new Refusal(RefusalKind.QuestionWaiting, $"The world is held by {heldBy}.")
+                        : null
+                    : playTime.HeldBy is string by
+                        ? new Refusal(RefusalKind.QuestionWaiting, $"The world is held by {by}.")
+                        : RefuseCombatReady() ?? RefuseAttack(),
+        });
+        actions.Add(new PlayerAction("guard", "Raise or lower guard when the equipped weapon or ward supports guarding.", asked =>
+        {
+            if (asked.To is "down") play.Combat.ReleaseGuard();
+            else play.Combat.PressGuard();
+        })
+        {
+            Plain = true,
+            On = ActsOn.AChoice,
+            Choices = () => ["up", "down"],
+            Takes = "guard",
+            WhileHeld = true,
+            Refuses = asked => asked.To is "down"
+                ? null
+                : playTime.HeldBy is string by
+                    ? new Refusal(RefusalKind.QuestionWaiting, $"The world is held by {by}.")
+                    : RefuseCombatReady() ?? RefuseGuard(),
         });
         actions.Add(new PlayerAction("reload", "Reload the weapon in hand.", _ => play.Combat.Reload())
         {
@@ -359,6 +408,11 @@ internal sealed class RidersActions : IDisposable
         };
     }
 
+    private Refusal? RefuseGuard() =>
+        !play.Combat.CanGuard ? new Refusal(RefusalKind.AgainstTheRules, "Cannot guard with this weapon.")
+        : play.Combat.Busy ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
+        : null;
+
     private Refusal? RefuseReload()
     {
         (ActionRefusal kind, string? notice) = play.Combat.CheckReload();
@@ -385,13 +439,19 @@ internal sealed class RidersActions : IDisposable
     private bool ShouldAnnounce(Asked asked, Refusal why) =>
         why.Kind == RefusalKind.AgainstTheRules && asked.Do switch
         {
-            "attack" => play.Combat.CheckUse().AuthoredNotice == why.Why,
+            "attack" when asked.To is null or "start" => play.Combat.CheckUse().AuthoredNotice == why.Why,
             "reload" => play.Combat.CheckReload().AuthoredNotice == why.Why,
             _ => false,
         };
 
     private static double BufferWindow(Asked asked, Refusal why) =>
-        why.Kind == RefusalKind.NotReady && asked.Do is "attack" or "reload" or "use" or "use-consumable" or "weapon" or "previous-weapon" or "next-weapon"
+        why.Kind == RefusalKind.NotReady && (asked.Do switch
+        {
+            "attack" => asked.To is null or "start",
+            "guard" => asked.To is null or "up",
+            "reload" or "use" or "use-consumable" or "weapon" or "previous-weapon" or "next-weapon" => true,
+            _ => false,
+        })
             ? InputBufferSeconds
             : 0d;
 

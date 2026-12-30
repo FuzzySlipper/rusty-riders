@@ -582,9 +582,15 @@ internal sealed class EnemyDirector : IDisposable
 
         // Ranged enemies prioritize backing out of KeepAway unless cornered (Blocked or held still by a niche),
         // since their action cooldown expires during recovery and shooting immediately would pin them at close range.
+        // Configured shielded enemies with breath hold off striking to block an incoming player blow.
         bool cornered = enemy.Pursuit.State == PursuitState.Blocked
             || (enemy.Pursuit.State == PursuitState.Retreat && enemy.WalkKind == WalkKind.Stay);
-        bool mayStrike = ready && (move != PursuitMove.Retreat || cornered);
+        bool guardIncoming = enemy.Kind.Guard is { } shield && enemy.Doing.Guard is not null
+            && noticed && sees && !acting && !doing.IsOpen
+            && actors is not null && actors.PlayerDoing.IsActing
+            && actors.TryGetRider(enemy.ActorId, out RiderActor shieldRider)
+            && (enemy.Doing.Guard.Does is GuardIs.Up or GuardIs.Rising ? shieldRider.GuardBreath > 0f : shieldRider.GuardBreath >= shield.CostPerBlow);
+        bool mayStrike = ready && !guardIncoming && (move != PursuitMove.Retreat || cornered);
 
         // While searching for an unseen target, cap Reach so ranged kinds walk close to LastSeen before advancing the search.
         float reach = noticed ? enemy.Kind.AttackRange : MathF.Min(enemy.Kind.AttackRange, SearchArrivalRadius);
@@ -609,22 +615,44 @@ internal sealed class EnemyDirector : IDisposable
 
         if (next.StrikeDue && combat is not null)
         {
+            doing.Guard?.Release();
             if (combat.BeginEnemy(enemy, action, actors!.Player))
                 acting = true;
         }
 
+        DecideGuard(enemy, playerAlive, noticed, sees, acting, ready, stunned);
+
         // While lunging, IStrikeRules.Comes owns turning and body motion directly.
         if (!doing.IsComing && !stunned && doing.Is is not (DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down))
         {
-            if (noticed && sees && (acting || next.State is PursuitState.Strike or PursuitState.Retreat or PursuitState.Wait or PursuitState.Idle))
+            if (noticed && sees && (acting || doing.Is == DoingIs.Guard || next.State is PursuitState.Strike or PursuitState.Retreat or PursuitState.Wait or PursuitState.Idle))
                 FaceToward(enemy, Facing.Yaw(playerFeet - enemy.Feet, enemy.Yaw), seconds);
             else if (next.State != PursuitState.Idle)
                 FaceToward(enemy, next.Walk.Yaw, seconds);
         }
 
+        bool guarding = doing.Guard is { Does: not GuardIs.Down };
         enemy.PendingWalk = acting ? Stay(enemy) : next.Walk;
-        enemy.PendingPaceScale = pace;
+        enemy.PendingPaceScale = guarding ? pace * 0.5f : pace;
         enemy.HasPendingWalk = true;
+    }
+
+    // Configured shielded enemies raise guard against incoming player attacks or while waiting for an opening,
+    // and lower guard to strike, recover breath, or when losing sight of the player.
+    private void DecideGuard(Enemy enemy, bool playerAlive, bool noticed, bool sees, bool acting, bool ready, bool stunned)
+    {
+        if (enemy.Kind.Guard is not { } config || enemy.Doing.Guard is not { } guard) return;
+        if (!playerAlive || !noticed || !sees || acting || stunned || enemy.Doing.IsOpen)
+        {
+            guard.Release();
+            return;
+        }
+        bool hasBreath = actors is not null && actors.TryGetRider(enemy.ActorId, out RiderActor rider)
+            && (guard.Does is GuardIs.Up or GuardIs.Rising ? rider.GuardBreath > 0f : rider.GuardBreath >= config.CostPerBlow);
+        bool playerThreat = actors is not null && (actors.PlayerDoing.IsActing || actors.PlayerDoing.Ready is not null);
+        bool shouldGuard = hasBreath && (playerThreat || !ready || enemy.MeleeTurn == MeleeTurnKind.Wait);
+        if (shouldGuard) guard.Press();
+        else guard.Release();
     }
 
     // A range wanderer strolls calmly between random points inside its authored area, using Wayfinder + KeepApart so targets never stack.

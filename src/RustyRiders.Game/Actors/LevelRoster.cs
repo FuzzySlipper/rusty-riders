@@ -2,6 +2,7 @@ using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.Entities;
 using Rusty.Engine.Mechanics;
+using RustyRiders.Game.Actions;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Enemies;
 using RustyRiders.Game.Mechanics;
@@ -61,7 +62,7 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         Sides = new Sides(Ledger, Roster, RiderSides.Between);
         Barriers = new Barriers(spatial, session);
 
-        PlayerDoing = new Doing { Guard = new Guard() };
+        PlayerDoing = new Doing();
         Player = Ledger.Know(ActorOrigin.Named(PlayerName));
         Roster.Send(Player, Whereabouts.At(new Spot(Place, playerFeet, playerYaw)));
         Roster.Step(0);
@@ -125,6 +126,30 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         dummies.Add(dummy);
         if (settle) Roster.Step(Roster.Now);
         return dummy;
+    }
+
+    /// <summary>
+    /// Attaches or detaches the player's <see cref="Doing.Guard"/> and <see cref="GuardConfig"/> according to the
+    /// equipped weapon's opt-in guard settings (ineligible weapons leave <see cref="Doing.Guard"/> null).
+    /// </summary>
+    internal void ConfigurePlayerGuard(GuardConfig? config)
+    {
+        if (Disposed || !TryGetRider(Player, out RiderActor player)) return;
+        if (config is null)
+        {
+            PlayerDoing.Guard?.Drops();
+            PlayerDoing.Guard = null;
+            player.GuardConfig = null;
+            return;
+        }
+        bool hadGuard = PlayerDoing.Guard is not null;
+        if (!hadGuard || !Equals(player.GuardConfig, config))
+        {
+            PlayerDoing.Guard?.Drops();
+            PlayerDoing.Guard = new Guard();
+            player.GuardConfig = config;
+            player.GuardBreath = hadGuard ? MathF.Min(player.GuardBreath, config.Breath) : config.Breath;
+        }
     }
 
     /// <summary>Looks up the <see cref="RiderActor"/> part for any loaded actor in this roster.</summary>

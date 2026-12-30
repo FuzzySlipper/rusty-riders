@@ -47,7 +47,8 @@ internal sealed record SupplyDefinition(int Value);
 /// it is drawn as (content/held/looks.json), and whether it takes both hands (<see cref="TwoHanded"/>: it is held in the
 /// main hand with the off hand on its look's off grip, and the off hand's own weapon is stowed while it is).
 /// </summary>
-internal sealed record WeaponDefinition(string Action, string Look, string? Reload = null, MagazineDefinition? Magazine = null, bool TwoHanded = false);
+internal sealed record WeaponDefinition(string Action, string Look, string? Reload = null, MagazineDefinition? Magazine = null, bool TwoHanded = false,
+    GuardConfig? Guard = null);
 
 /// <summary>A magazine of <see cref="Size"/> rounds, refilled from a track (the ammunition carried) by the reload action.</summary>
 internal sealed record MagazineDefinition(int Size, string Track);
@@ -86,6 +87,7 @@ internal sealed record ItemCatalog(ItemDefinition[] Items)
                 Authored.Require(magazine.Size >= 1, Path, $"{at}.weapon.magazine.size", "must be at least 1.");
                 Authored.Require(mechanics.Tracks.Any(t => t.Id == magazine.Track), Path, $"{at}.weapon.magazine.track", $"unknown track '{magazine.Track}'.");
             }
+            weapon.Guard?.Validate(Path, $"{at}.weapon.guard");
         }
         return catalog;
     }

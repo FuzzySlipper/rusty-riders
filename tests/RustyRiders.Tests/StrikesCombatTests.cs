@@ -454,21 +454,32 @@ public sealed class StrikesCombatTests
             ];
             ActionDefinition claw = product.Play.Combat.Action("ripper-claw")!;
             List<float> hitTimes = [];
+            float currentTime = 0f;
+            void RecordPlayerHurt(ActorId who, Blow _, double lost)
+            {
+                if (who == actors.Player && lost > 0d) hitTimes.Add(currentTime);
+            }
+            actors.OnHurt += RecordPlayerHurt;
             int maxSimultaneous = 0;
 
-            for (int step = 0; step < 360; step++) // 6 world seconds
+            try
             {
-                product.Play.Vitals.Health.SetCurrent(product.Play.Vitals.Health.MaximumValue, clamp: true);
-                double hpBefore = product.Play.Vitals.Health.Current;
-                for (int i = 0; i < pack.Length; i++)
-                    if (pack[i].Doing.Is == DoingIs.Free) combat.BeginEnemy(pack[i], claw, actors.Player);
+                for (int step = 0; step < 360; step++) // 6 world seconds
+                {
+                    currentTime = step * Dt;
+                    product.Play.Vitals.Health.SetCurrent(product.Play.Vitals.Health.MaximumValue, clamp: true);
+                    for (int i = 0; i < pack.Length; i++)
+                        if (pack[i].Doing.Is == DoingIs.Free) combat.BeginEnemy(pack[i], claw, actors.Player);
 
-                int underWay = pack.Count(e => e.Doing.Is is DoingIs.Warning or DoingIs.Committed or DoingIs.Strike);
-                if (underWay > maxSimultaneous) maxSimultaneous = underWay;
+                    int underWay = pack.Count(e => e.Doing.Is is DoingIs.Warning or DoingIs.Committed or DoingIs.Strike);
+                    if (underWay > maxSimultaneous) maxSimultaneous = underWay;
 
-                combat.Step(Dt);
-                if (product.Play.Vitals.Health.Current < hpBefore)
-                    hitTimes.Add(step * Dt);
+                    combat.Step(Dt);
+                }
+            }
+            finally
+            {
+                actors.OnHurt -= RecordPlayerHurt;
             }
 
             Assert.InRange(maxSimultaneous, 1, 2);
@@ -477,7 +488,7 @@ public sealed class StrikesCombatTests
             for (int i = 1; i < hitTimes.Count; i++)
             {
                 float gap = hitTimes[i] - hitTimes[i - 1];
-                Assert.True(gap >= apart - 3f * Dt, $"Simultaneous dogpile hit detected: gap {gap:0.000} s < {apart:0.000} s.");
+                Assert.True(gap >= apart - 3f * Dt, $"Simultaneous dogpile hit detected at t={hitTimes[i]:0.000} s: gap {gap:0.000} s < {apart:0.000} s.");
             }
 
             // Part B: Unseen gunner behind the player -> stretched unseen windup + first shot misses (Spared.First) + second shot hits.
@@ -590,25 +601,71 @@ public sealed class StrikesCombatTests
             Assert.Equal(playerHpBefore, product.Play.Vitals.Health.ValueInt);
             Assert.True(brute.Feet.Z < bruteSpot.Z - 0.25f, $"Expected maul Way to push brute back along -Z ({bruteSpot.Z:0.00} -> {brute.Feet.Z:0.00}).");
 
-            // 3. Player Guard (Doing.Guard) stops a brute slam with 0 damage and opens the attacker on a fresh block!
+            // 3. Player Guard is opt-in per weapon: ineligible maul has no Doing.Guard and refuses RidersControls.Guard,
+            //    while eligible rift-blade blocks a brute slam through gameplay Secondary button press/release and opens the brute!
             actors.RemoveActor(brute.ActorId, "reset");
             actors.Settle();
+            SelectWeapon(product, "maul");
+            Assert.False(product.Play.Combat.CanGuard);
+            Assert.Null(actors.PlayerDoing.Guard);
+            driver.Tick(input: RidersHost.PointerDown(PointerButton.Secondary));
+            Assert.Equal(RefusalKind.AgainstTheRules, product.Input.LastRefusal?.Kind);
+            driver.Tick(input: RidersHost.PointerUp(PointerButton.Secondary));
+
+            SelectWeapon(product, "rift-blade");
+            Assert.True(product.Play.Combat.CanGuard);
+            Assert.NotNull(actors.PlayerDoing.Guard);
             product.Play.Vitals.Health.SetCurrent(product.Play.Vitals.Health.MaximumValue, clamp: true);
             Enemy guardTestBrute = product.Play.Enemies.SpawnAt("brute", new Vector3(0f, 0f, 1.6f), EnemyRole.Chaser, yaw: MathF.PI);
             Assert.True(combat.BeginEnemy(guardTestBrute, product.Play.Combat.Action("brute-slam")!, actors.Player));
-            // Advance close to hit point (brute HitsAt ~1.15 s * 1.14 = ~1.31 s), then raise a fresh guard!
+            // Advance close to hit point (brute HitsAt ~1.15 s * 1.14 = ~1.31 s), then raise a fresh guard via RidersControls.Guard!
             for (int i = 0; i < 66; i++) combat.Step(Dt);
             int hpBeforeGuard = product.Play.Vitals.Health.ValueInt;
-            product.Play.Combat.PressGuard();
+            driver.Tick(input: RidersHost.PointerDown(PointerButton.Secondary));
             Assert.True(product.Play.Combat.GuardWantsTime);
-            for (int i = 0; i < 30; i++) combat.Step(Dt);
-            product.Play.Combat.ReleaseGuard();
+            for (int i = 0; i < 30; i++) driver.Tick();
+            driver.Tick(input: RidersHost.PointerUp(PointerButton.Secondary));
             Assert.Equal(hpBeforeGuard, product.Play.Vitals.Health.ValueInt);
-            Assert.True(guardTestBrute.Doing.IsOpen, "Expected fresh timed guard to leave the brute open.");
+            Assert.True(guardTestBrute.Doing.IsOpen, "Expected fresh timed gameplay guard to leave the brute open.");
 
-            // 4. Interrupted player cast (ember-bolt) breaks cleanly on stagger, stops waiting-world time, and keeps charge unspent!
+            // 3b. Configured shielded enemy raises guard reactively against an incoming player blow, blocks it cleanly,
+            //     and drops guard once the player is out of sight / done attacking.
             actors.RemoveActor(guardTestBrute.ActorId, "reset");
             actors.Settle();
+            EnemyKind shieldedKind = product.Play.Enemies.Catalog.Kind("brute") with
+            {
+                Guard = new GuardConfig(Rises: 0.10f, Falls: 0.14f, CountsFrom: 0.7f, Covers: 75f, Breath: 100f, CostPerBlow: 20f),
+            };
+            BodySize shieldedBody = new(0.6f, 2.4f);
+            Enemy shielded = actors.SpawnEnemy(shieldedKind, product.Play.Mechanics, new Vector3(0f, 0f, 2.1f), MathF.PI, EnemyRole.Resident, shieldedBody, settle: true);
+            Assert.NotNull(shielded.Doing.Guard);
+            int shieldedHpBefore = shielded.Health;
+
+            // Player starts a 0.55 s maul smash facing the shielded enemy -> enemy raises guard during windup and blocks the blow!
+            SelectWeapon(product, "maul");
+            driver.Tick(input: [RidersHost.PointerDown(PointerButton.Primary), RidersHost.PointerUp(PointerButton.Primary)]);
+            bool enemyRaisedGuard = false;
+            for (int i = 0; i < 85 && product.Play.Combat.Busy; i++)
+            {
+                driver.Tick();
+                if (shielded.Doing.Guard?.Does == GuardIs.Up) enemyRaisedGuard = true;
+            }
+            Assert.True(enemyRaisedGuard, "Expected configured shielded enemy to raise guard against the player's incoming smash.");
+            Assert.Equal(shieldedHpBefore, shielded.Health);
+
+            // Once player steps away out of range and stops attacking, the shielded enemy lowers its guard cleanly.
+            product.Walker.Place(new Vector3(0f, 0f, 11f), yawDegrees: 180f, onFloor: true);
+            shielded.Aware = false;
+            for (int i = 0; i < 45; i++)
+            {
+                product.Play.Enemies.StepDecisions(Dt);
+                combat.Step(Dt);
+            }
+            Assert.Equal(GuardIs.Down, shielded.Doing.Guard?.Does);
+            actors.RemoveActor(shielded.ActorId, "reset");
+            actors.Settle();
+
+            // 4. Interrupted player cast (ember-bolt) breaks cleanly on stagger, stops waiting-world time, and keeps charge unspent!
             SelectWeapon(product, "ember-wand");
             int chargeBeforeInterrupt = product.Play.Vitals.Stats.Track("charge").ValueInt;
             Assert.NotNull(product.Play.Combat.Use());
@@ -624,6 +681,282 @@ public sealed class StrikesCombatTests
             driver.Tick();
             Assert.Equal(0d, driver.GameplayRate);
             Assert.Equal(chargeBeforeInterrupt, product.Play.Vitals.Stats.Track("charge").ValueInt);
+        });
+    }
+
+    [Fact]
+    public void Range_shots_apply_off_center_prop_impulse_once_and_maul_follows_live_crosshair_at_strike_time()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyK), RidersHost.KeyUp(KeyboardControl.KeyK)]);
+            RangeScene range = (RangeScene)product.Scenes.Current;
+            LevelRoster actors = product.Play.Actors!;
+            foreach (Enemy wanderer in product.Play.Enemies.Roster.ToArray())
+                actors.RemoveActor(wanderer.ActorId, "test-clear");
+            actors.Settle();
+
+            // 1. Off-center flintlock shots on opposite edges of a range crate from the SAME player stance produce
+            //    opposite-sign yaw spin AND emit exactly ONE impact burst per shot (not two).
+            SelectWeapon(product, "laser-flintlock");
+            PhysicsProp crate = range.Props.All.First(p => p.Kind.Size[0] >= 0.7f);
+            Vector3 stance = new(crate.Position.X, 0f, crate.Position.Z + 4.5f);
+
+            float ShootEdgeAndMeasureSpin(float lateralOffset)
+            {
+                range.Props.Reset();
+                product.Walker.Place(stance, 0f, 0f, onFloor: true);
+                Vector3 targetPoint = new(crate.Position.X + lateralOffset, crate.Position.Y, crate.Position.Z);
+                Vector3 toTarget = targetPoint - product.Walker.EyePosition;
+                float yaw = RustyRiders.Game.Player.Walker.YawDegreesToward(stance, targetPoint);
+                float horizontal = MathF.Sqrt(toTarget.X * toTarget.X + toTarget.Z * toTarget.Z);
+                float pitch = MathF.Atan2(toTarget.Y, horizontal) * 180f / MathF.PI;
+                product.Walker.Place(stance, yaw, pitch, onFloor: true);
+
+                ulong burstsBefore = product.Play.Combat.BurstCount;
+                Assert.NotNull(product.Play.Combat.Use());
+                float peakSignedSpinY = 0f;
+                for (int i = 0; i < 60 && (product.Play.Combat.Busy || product.Play.Strikes!.Strikes.Shots.Length > 0); i++)
+                {
+                    driver.Tick();
+                    if (MathF.Abs(crate.AngularVelocity.Y) > MathF.Abs(peakSignedSpinY))
+                        peakSignedSpinY = crate.AngularVelocity.Y;
+                }
+                Assert.Equal(burstsBefore + 1UL, product.Play.Combat.BurstCount);
+                return peakSignedSpinY;
+            }
+
+            float halfWidth = crate.Kind.Size[0] * 0.38f;
+            float leftEdgeSpin = ShootEdgeAndMeasureSpin(-halfWidth);
+            float rightEdgeSpin = ShootEdgeAndMeasureSpin(+halfWidth);
+            Assert.True(MathF.Abs(leftEdgeSpin) > 0.2f, $"Expected left-edge hit to impart yaw torque, got {leftEdgeSpin:0.000} rad/s.");
+            Assert.True(MathF.Abs(rightEdgeSpin) > 0.2f, $"Expected right-edge hit to impart yaw torque, got {rightEdgeSpin:0.000} rad/s.");
+            Assert.True(leftEdgeSpin * rightEdgeSpin < 0f,
+                $"Expected opposite-edge shots from the same stance to spin crate in opposite directions (left={leftEdgeSpin:0.000}, right={rightEdgeSpin:0.000}).");
+
+            // 2. Two-target live crosshair priority at strike time: start maul-smash (Most=1, 24° half-arc, 0.55 s windup)
+            //    aimed at closer Dummy A, then turn onto farther Dummy B during windup (with A still inside the 24° arc).
+            //    The smash must land on live crosshair target B and leave A untouched!
+            SelectWeapon(product, "maul");
+            Vector3 playerSpot = new(0f, 0f, 8f);
+            Vector3 spotA = new(-0.32f, 0f, 6.2f); // ~1.83 m away (closer!), ~10° left
+            Vector3 spotB = new(+0.32f, 0f, 6.0f); // ~2.03 m away (farther!), ~9° right
+            TrainingDummy dummyA = product.Play.Combat.AddDummy(spotA);
+            TrainingDummy dummyB = product.Play.Combat.AddDummy(spotB);
+            int hpABefore = dummyA.Stats.Health.ValueInt;
+            int hpBBefore = dummyB.Stats.Health.ValueInt;
+
+            float yawA = RustyRiders.Game.Player.Walker.YawDegreesToward(playerSpot, spotA);
+            float yawB = RustyRiders.Game.Player.Walker.YawDegreesToward(playerSpot, spotB);
+            product.Walker.Place(playerSpot, yawA, 0f, onFloor: true);
+            Assert.NotNull(product.Play.Combat.Use());
+
+            // Advance part-way through the 0.55 s windup, then turn onto Dummy B before strike time.
+            for (int i = 0; i < 12; i++) driver.Tick();
+            Assert.Equal(DoingIs.Warning, actors.PlayerDoing.Is);
+            product.Walker.Place(playerSpot, yawB, 0f, onFloor: true);
+            StepUntilFree(driver, product, maxTicks: 120);
+
+            Assert.Equal(hpABefore, dummyA.Stats.Health.ValueInt);
+            Assert.True(dummyB.Stats.Health.ValueInt < hpBBefore, "Expected maul smash to hit live crosshair target B instead of old target A.");
+
+            // Verify blade cleave (Most=3) turning from A to B hits both B and A cleanly.
+            SelectWeapon(product, "rift-blade");
+            int hpABlade = dummyA.Stats.Health.ValueInt;
+            int hpBBlade = dummyB.Stats.Health.ValueInt;
+            product.Walker.Place(playerSpot, yawA, 0f, onFloor: true);
+            Assert.NotNull(product.Play.Combat.Use());
+            for (int i = 0; i < 3; i++) driver.Tick();
+            product.Walker.Place(playerSpot, yawB, 0f, onFloor: true);
+            StepUntilFree(driver, product, maxTicks: 80);
+            Assert.True(dummyB.Stats.Health.ValueInt < hpBBlade, "Expected blade slash to hit live crosshair target B.");
+            Assert.True(dummyA.Stats.Health.ValueInt < hpABlade, "Expected blade cleave (Most=3) to still cleave adjacent target A.");
+        });
+    }
+
+    [Fact]
+    public void Held_ready_casts_and_channels_route_through_gameplay_controls_preserve_deed_and_support_early_release_or_cancel()
+    {
+        // Overlay authored actions with a held-ready cast (ember-bolt with holds=3.0) and a channelled cast (frost-nova with keeps).
+        string actionsJson = RidersHost.ReadCheckedInContent("actions/actions.json")
+            .Replace(
+                """
+                        "cast": {
+                          "to": "Line",
+                          "harms": true,
+                          "flinchBreaks": true,
+                          "slows": false
+                        }
+                """,
+                """
+                        "cast": {
+                          "to": "Line",
+                          "harms": true,
+                          "holds": 3.0,
+                          "release": 0.12,
+                          "flinchBreaks": true,
+                          "slows": false
+                        }
+                """)
+            .Replace(
+                """
+                      "delivery": {
+                        "kind": "Area",
+                        "range": 0,
+                        "radius": 5,
+                        "push": 0.85,
+                        "flat": false,
+                        "cast": {
+                          "to": "Around",
+                          "harms": true,
+                          "flinchBreaks": true,
+                          "slows": false,
+                          "bursts": true,
+                          "staggersFrom": 0.65
+                        }
+                      },
+                """,
+                """
+                      "delivery": {
+                        "kind": "Projectile",
+                        "range": 12,
+                        "width": 0.4,
+                        "speed": 10,
+                        "push": 0.25,
+                        "cast": {
+                          "to": "Line",
+                          "harms": true,
+                          "flinchBreaks": true,
+                          "slows": false,
+                          "keeps": {
+                            "every": 0.15,
+                            "longest": 2.5,
+                            "turnsDegrees": 90
+                          }
+                        }
+                      },
+                """);
+        Assert.Contains("\"holds\": 3.0", actionsJson);
+        Assert.Contains("\"keeps\":", actionsJson);
+
+        using RidersHost.Session host = RidersHost.Create(contentOverrides: new Dictionary<string, string>
+        {
+            ["actions/actions.json"] = actionsJson,
+        });
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyK), RidersHost.KeyUp(KeyboardControl.KeyK)]);
+            LevelRoster actors = product.Play.Actors!;
+            CombatStrikes combat = product.Play.Strikes!;
+            foreach (Enemy wanderer in product.Play.Enemies.Roster.ToArray())
+                actors.RemoveActor(wanderer.ActorId, "test-clear");
+            actors.Settle();
+
+            // 1. Held-ready cast: press & hold Primary -> winds up into Doing.Ready without firing or spending charge ->
+            //    turn while held ready -> release Primary -> Strikes.LetsGo fires the preserved deed and hits the new target!
+            SelectWeapon(product, "ember-wand");
+            Assert.True(product.Play.Combat.NeedsAttackRelease);
+            Vector3 playerSpot = new(0f, 0f, 8f);
+            TrainingDummy leftTarget = product.Play.Combat.AddDummy(new Vector3(-3f, 0f, 2f));
+            TrainingDummy rightTarget = product.Play.Combat.AddDummy(new Vector3(+3f, 0f, 2f));
+            int leftHpBefore = leftTarget.Stats.Health.ValueInt;
+            int rightHpBefore = rightTarget.Stats.Health.ValueInt;
+            int chargeBefore = product.Play.Vitals.Stats.Track("charge").ValueInt;
+
+            float yawLeft = RustyRiders.Game.Player.Walker.YawDegreesToward(playerSpot, leftTarget.Feet);
+            float yawRight = RustyRiders.Game.Player.Walker.YawDegreesToward(playerSpot, rightTarget.Feet);
+            product.Walker.Place(playerSpot, yawLeft, 0f, onFloor: true);
+
+            // Press and hold Attack (no PointerUp yet) until cast enters Ready.
+            driver.Tick(input: RidersHost.PointerDown(PointerButton.Primary));
+            Assert.True(actors.PlayerDoing.IsActing);
+            for (int i = 0; i < 30 && actors.PlayerDoing.Ready is null; i++) driver.Tick();
+            Assert.NotNull(actors.PlayerDoing.Ready);
+            ulong readyDeed = actors.PlayerDoing.Ready!.Deed;
+            Assert.False(actors.PlayerDoing.IsActing);
+            Assert.Equal(chargeBefore, product.Play.Vitals.Stats.Track("charge").ValueInt);
+            Assert.Equal(0, combat.Strikes.Shots.Length);
+
+            // Turn onto rightTarget while holding the ready cast, then release Primary!
+            product.Walker.Place(playerSpot, yawRight, 0f, onFloor: true);
+            driver.Tick(input: RidersHost.PointerUp(PointerButton.Primary));
+            Assert.True(product.Play.Combat.WantsActionTime);
+
+            ulong releasedDeed = 0;
+            for (int i = 0; i < 120; i++)
+            {
+                driver.Tick();
+                if (releasedDeed == 0 && actors.PlayerDoing.IsActing && actors.PlayerDoing.Attack is { } releaseAttack)
+                    releasedDeed = releaseAttack.Deed;
+                if (!product.Play.Combat.Busy && combat.Strikes.Shots.Length == 0 && rightTarget.Stats.Health.ValueInt < rightHpBefore)
+                    break;
+            }
+            Assert.Equal(readyDeed, releasedDeed);
+            Assert.Equal(leftHpBefore, leftTarget.Stats.Health.ValueInt);
+            Assert.True(rightTarget.Stats.Health.ValueInt < rightHpBefore, "Expected held-ready cast to fire along live aim on release.");
+            Assert.Equal(chargeBefore - 4, product.Play.Vitals.Stats.Track("charge").ValueInt);
+
+            // 2. Held-ready interruption / focus loss cancels via PutAway without spending charge or firing a shot!
+            int chargeBeforeCancel = product.Play.Vitals.Stats.Track("charge").ValueInt;
+            driver.Tick(input: RidersHost.PointerDown(PointerButton.Primary));
+            for (int i = 0; i < 30 && actors.PlayerDoing.Ready is null; i++) driver.Tick();
+            Assert.NotNull(actors.PlayerDoing.Ready);
+            driver.Tick(input: RidersHost.Clear(InputClearReason.FocusLoss));
+            Assert.Null(actors.PlayerDoing.Ready);
+            Assert.False(actors.PlayerDoing.IsActing);
+            Assert.Equal(0, combat.Strikes.Shots.Length);
+            Assert.Equal(chargeBeforeCancel, product.Play.Vitals.Stats.Track("charge").ValueInt);
+            driver.Tick(input: RidersHost.PointerUp(PointerButton.Primary));
+
+            // 3. Channelled cast (keeps: every 0.15 s, longest 2.5 s): releasing Primary early stops the channel well before 2.5 s!
+            SelectWeapon(product, "frost-sigil");
+            Assert.True(product.Play.Combat.NeedsAttackRelease);
+            product.Play.Vitals.Stats.Restore("charge", 100, "test");
+            product.Walker.Place(playerSpot, yawRight, 0f, onFloor: true);
+
+            driver.Tick(input: RidersHost.PointerDown(PointerButton.Primary));
+            bool enteredKeeping = false;
+            for (int i = 0; i < 45; i++)
+            {
+                driver.Tick();
+                if (actors.PlayerDoing.Is == DoingIs.Keeping)
+                {
+                    enteredKeeping = true;
+                    break;
+                }
+            }
+            Assert.True(enteredKeeping, "Expected channelled cast to enter DoingIs.Keeping.");
+            double channelStart = product.WorldSeconds;
+            for (int i = 0; i < 12; i++) driver.Tick(); // ~0.2 s of channeling (well under 2.5 s Longest)
+            Assert.Equal(DoingIs.Keeping, actors.PlayerDoing.Is);
+
+            // Release Primary -> Strikes.LetsGo ends the channel early into Recovery!
+            driver.Tick(input: RidersHost.PointerUp(PointerButton.Primary));
+            bool exitedEarly = false;
+            for (int i = 0; i < 15; i++)
+            {
+                driver.Tick();
+                if (actors.PlayerDoing.Is != DoingIs.Keeping)
+                {
+                    exitedEarly = true;
+                    break;
+                }
+            }
+            Assert.True(exitedEarly, "Expected releasing Attack to stop channelled cast early.");
+            Assert.True(product.WorldSeconds - channelStart < 1.0d,
+                $"Expected channel to end well before 2.5 s Longest, ran {product.WorldSeconds - channelStart:0.00} s.");
+            StepUntilFree(driver, product, maxTicks: 80);
         });
     }
 

@@ -62,12 +62,21 @@ internal sealed class PlayerCombat : IDisposable
     internal IReadOnlyList<TrainingDummy> Dummies => actors?.Dummies ?? [];
     /// <summary>The player's single authoritative <see cref="RustyWorlds.Actors.Doing"/> in the active scene.</summary>
     internal Doing? Doing => actors?.PlayerDoing;
-    /// <summary>Whether any player weapon/spell/reload action is under way (<see cref="Doing.IsActing"/>).</summary>
-    internal bool Busy => Doing?.IsActing == true;
+    /// <summary>Whether any player weapon/spell/reload action is under way or held ready in hand.</summary>
+    internal bool Busy => Doing?.IsActing == true || Doing?.Ready is not null;
+    /// <summary>Whether the player's action needs waiting-world time to advance (active action or pending held-cast release).</summary>
+    internal bool WantsActionTime => Doing?.IsActing == true || (combat is not null && combat.HasPendingPlayerRelease);
+    /// <summary>Whether the currently equipped weapon opts into <see cref="Guard"/>.</summary>
+    internal bool CanGuard => weapon.Weapon?.Guard is not null;
+    /// <summary>Whether the equipped weapon's action uses press-and-release (<see cref="ActionDefinition.HoldsReady"/> or <see cref="ActionDefinition.IsChannel"/>).</summary>
+    internal bool NeedsAttackRelease =>
+        definition.Actions.Action(weapon.Weapon!.Action) is { } action && (action.HoldsReady || action.IsChannel);
     /// <summary>Whether an active or requested player guard needs waiting-world time to advance.</summary>
     internal bool GuardWantsTime => Doing?.Guard?.WantsTime == true;
     /// <summary>How many weapon actions have begun since the last reset (for timing and buffering checks).</summary>
     internal ulong ActionCount => actionCount;
+    /// <summary>Total impact particle bursts emitted since creation (diagnostics and tests).</summary>
+    internal ulong BurstCount => bursts;
     internal HeldView View => held;
     internal ActionDefinition? Action(string id) => definition.Actions.Action(id);
 
@@ -90,6 +99,7 @@ internal sealed class PlayerCombat : IDisposable
             GetLoadedRounds);
         held.Reset();
         held.Unpublished(); // the old scene's disposal published a snapshot without the arms
+        SyncWeaponGuard();
     }
 
     /// <summary>Detaches the current scene's roster and combat coordinator before disposal (run reset or shutdown).</summary>
@@ -111,6 +121,7 @@ internal sealed class PlayerCombat : IDisposable
         actionCount = 0;
         notice = "";
         noticeLeft = 0;
+        SyncWeaponGuard();
     }
 
     /// <summary>Equips every authored weapon and refills health, ammunition, charge and magazines (combat range armory).</summary>
@@ -130,6 +141,7 @@ internal sealed class PlayerCombat : IDisposable
     {
         if (index < 0 || index >= inventory.Weapons.Count || Busy) return;
         weapon = inventory.Weapons[index];
+        SyncWeaponGuard();
     }
 
     /// <summary>Whether <paramref name="item"/> is the weapon in hand.</summary>
@@ -144,9 +156,11 @@ internal sealed class PlayerCombat : IDisposable
         get
         {
             DoingView view = CurrentView();
-            return view.Current is { } current
-                ? (view.Phase == ActionPhase.Windup ? current.WindupLabel : current.CommitLabel, view.PhaseProgress)
-                : null;
+            if (view.Current is { } current)
+                return (view.Phase == ActionPhase.Windup ? current.WindupLabel : current.CommitLabel, view.PhaseProgress);
+            if (Doing?.Ready is { } ready && definition.Actions.Action(ready.Name) is { } readyDef)
+                return (readyDef.WindupLabel, 1f);
+            return null;
         }
     }
 
@@ -177,7 +191,7 @@ internal sealed class PlayerCombat : IDisposable
     }
 
     /// <summary>Uses the weapon in hand. Returns the world seconds the action costs, or null when it could not start.</summary>
-    internal float? Use(bool holds = false)
+    internal float? Use(bool? holds = null)
     {
         if (combat is null || actors is null || actors.Disposed) return null;
         ActionDefinition action = definition.Actions.Action(weapon.Weapon!.Action)!;
@@ -187,8 +201,14 @@ internal sealed class PlayerCombat : IDisposable
         foreach ((string track, int amount) in action.Cost.Tracks)
             if (vitals.Stats.Track(track).ValueInt < amount)
                 return Notice(Template.Fill(definition.Text.Short, ("track", mechanics.Tracks.First(t => t.Id == track).Name)));
-        return Begin(action, holds);
+        return Begin(action, holds ?? action.HoldsReady);
     }
+
+    /// <summary>Releases a held-ready cast or ends an active channelled cast early through <see cref="Strikes.LetsGo"/>.</summary>
+    internal bool ReleaseAttack() => combat is not null && combat.ReleasePlayer(walker.Forward);
+
+    /// <summary>Puts away any readied/readying cast or ends a channel cleanly when gameplay keys are lost.</summary>
+    internal bool CancelHeld() => combat is not null && combat.CancelPlayerHeld();
 
     /// <summary>Reloads the gun in hand from its ammunition. Returns the world seconds it costs, or null when there is nothing to do.</summary>
     internal float? Reload()
@@ -199,11 +219,18 @@ internal sealed class PlayerCombat : IDisposable
         return Begin(definition.Actions.Action(reload)!, holds: false);
     }
 
-    /// <summary>Raises the player's guard on <see cref="Doing.Guard"/>.</summary>
-    internal void PressGuard() => Doing?.Guard?.Press();
+    /// <summary>Raises the player's guard on <see cref="Doing.Guard"/> when the equipped weapon opts in.</summary>
+    internal bool PressGuard()
+    {
+        if (!CanGuard || Doing?.Guard is not { } guard) return false;
+        guard.Press();
+        return true;
+    }
 
     /// <summary>Releases the player's guard on <see cref="Doing.Guard"/>.</summary>
     internal void ReleaseGuard() => Doing?.Guard?.Release();
+
+    private void SyncWeaponGuard() => actors?.ConfigurePlayerGuard(weapon.Weapon?.Guard);
 
     /// <summary>A training dummy standing at <paramref name="feet"/> in the active <see cref="LevelRoster"/> (developer setups).</summary>
     internal TrainingDummy AddDummy(Vector3 feet)

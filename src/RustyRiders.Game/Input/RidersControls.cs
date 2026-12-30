@@ -25,6 +25,7 @@ internal static class RidersControls
 
     internal static readonly InputAction
         Attack = new("attack", "Attack", PointerButton.Primary, ControllerButton.Button7) { Group = "Combat", Sets = [PlaySet] },
+        Guard = new("guard", "Guard", PointerButton.Secondary, ControllerButton.Button5) { Group = "Combat", Sets = [PlaySet] },
         FineAim = new("fine-aim", "Fine aim", default, ControllerButton.Button6) { Group = "Combat", Sets = [PlaySet] },
         Reload = new("reload", "Reload", KeyboardControl.KeyR, ControllerButton.Button3) { Group = "Combat", Sets = [PlaySet] },
         Use = new("use", "Use", KeyboardControl.KeyE, ControllerButton.Button2) { Group = "World", Sets = [PlaySet] },
@@ -57,15 +58,17 @@ internal static class RidersControls
     /// <summary>Every product-declared action, registered once beside <see cref="FpsInput"/>'s movement/stance actions.</summary>
     internal static readonly InputAction[] All =
     [
-        Attack, FineAim, Reload, Use, UseConsumable,
+        Attack, Guard, FineAim, Reload, Use, UseConsumable,
         .. WeaponSlots, PreviousWeapon, NextWeapon,
         Wait, Inventory, Sheet, Menu,
         ToggleFlight, Restart,
         ToggleGallery, ToggleRange, NextSeed, NextBuild, NextFloorTexture,
     ];
 
-    /// <summary>Shared <see cref="PlayerKey"/> mappings for <see cref="FpsInput"/>'s rebindable jump, crouch and sprint actions.</summary>
+    /// <summary>Shared <see cref="PlayerKey"/> mappings for hold/release attacks and <see cref="FpsInput"/>'s jump, crouch and sprint actions.</summary>
     internal static readonly PlayerKey
+        AttackOnceKey = PlayerKey.Once(new Asked("attack")),
+        AttackDrawnKey = PlayerKey.Drawn(new Asked("attack"), new Asked("attack", "release"), new Asked("attack", "cancel")),
         JumpKey = PlayerKey.Once(new Asked("jump")),
         CrouchHoldKey = PlayerKey.While(new Asked("crouch", "down"), new Asked("crouch", "up")),
         CrouchSwitchKey = PlayerKey.Once(new Asked("crouch")),
@@ -94,7 +97,8 @@ internal static class RidersControls
     {
         Dictionary<InputAction, PlayerKey> keys = new()
         {
-            [Attack] = PlayerKey.Once(new Asked("attack")),
+            [Attack] = AttackOnceKey,
+            [Guard] = PlayerKey.While(new Asked("guard", "up"), new Asked("guard", "down")),
             [Reload] = PlayerKey.Once(new Asked("reload")),
             [Use] = PlayerKey.Once(new Asked("use")),
             [UseConsumable] = PlayerKey.Once(new Asked("use-consumable")),

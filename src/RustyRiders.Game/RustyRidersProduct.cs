@@ -350,7 +350,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         playTime.Takes("movement", () => moveMagnitude > 0f, canAct: true);
         playTime.Takes("stance", () => walker.OnFoot.AboutTo, canAct: true);
         playTime.Takes("airborne", () => walker.Airborne || walker.JumpPending, canAct: true);
-        playTime.Takes(RidersActions.CombatTakes, () => play.Combat.Busy);
+        playTime.Takes(RidersActions.CombatTakes, () => play.Combat.WantsActionTime);
         playTime.Takes("guard", () => play.Combat.GuardWantsTime);
         playTime.Takes(RidersActions.UsingTakes, () => play.Using);
         playTime.Changes("movement-pace", MovementPace);

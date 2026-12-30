@@ -45,6 +45,12 @@ internal sealed record ActionDefinition(string Id, string Name, ActionDelivery D
 
     /// <summary>Whether this action executes as a <see cref="RustyWorlds.Actors.Cast"/> (cost paid on <see cref="IStrikeRules.LetsGo"/>).</summary>
     internal bool IsCast => Delivery.Cast is not null || Delivery.Kind is DeliveryKind.Self or DeliveryKind.Area;
+
+    /// <summary>Whether this action can be readied and held until the player releases Attack (<see cref="ActionCast.Holds"/> &gt; 0).</summary>
+    internal bool HoldsReady => Delivery.Cast is { Holds: > 0f };
+
+    /// <summary>Whether this action is a channelled/kept-up cast (<see cref="ActionCast.Keeps"/>).</summary>
+    internal bool IsChannel => Delivery.Cast?.Keeps is not null;
 }
 
 /// <param name="Range">Reach (melee), distance (hitscan, projectile), or how far along the aim an area is centred (0 is the user).</param>

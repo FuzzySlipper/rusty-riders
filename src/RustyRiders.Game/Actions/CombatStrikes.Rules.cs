@@ -75,7 +75,7 @@ internal sealed partial class CombatStrikes
             : actors.Roster.PresenceOf(who) != Presence.Away
                 ? Facing.Forward(actors.Roster.StandingOf(who).Yaw)
                 : -Vector3.UnitZ;
-        ActiveDeed state = new(who, definition, scale, aim, who == actors.Player ? pendingPlayerWeaponId : null);
+        ActiveDeed state = new(who, definition, scale, aim, who == actors.Player ? pendingPlayerWeaponId : null, who == actors.Player && pendingPlayerHolds);
         deeds[attack.Deed] = state;
         latestDeedByActor[who] = attack.Deed;
 
@@ -137,6 +137,11 @@ internal sealed partial class CombatStrikes
     public Blow? BlowOf(ActorId who, Attack attack, ActorId met, out string? why)
     {
         why = null;
+        if (who == actors.Player)
+        {
+            if (deeds.TryGetValue(attack.Deed, out ActiveDeed? deed)) deed.StruckActors.Add(met);
+            pendingMeleeCrosshairFocus = null;
+        }
         if (actions.Action(attack.Name) is not { } definition) return null;
         double baseAmount = 0d;
         for (int i = 0; i < definition.Damage.Length; i++) baseAmount += definition.Damage[i].Amount;
@@ -144,6 +149,13 @@ internal sealed partial class CombatStrikes
     }
 
     public bool Spares(ActorId who, ActorId met)
+    {
+        if (BaseSpares(who, met)) return true;
+        if (who == actors.Player && pendingMeleeCrosshairFocus is ActorId focus && met != focus) return true;
+        return false;
+    }
+
+    private bool BaseSpares(ActorId who, ActorId met)
     {
         if (who == met) return true;
         if (actors.Sides.Of(who, met) == Attitude.Friendly) return true;
@@ -154,31 +166,36 @@ internal sealed partial class CombatStrikes
         return false;
     }
 
-    public Vector3? OriginOf(ActorId who, Attack attack, in Standing own) =>
-        who == actors.Player ? playerEye() : own.Feet + Vector3.UnitY * (own.Body.Height * 0.85f);
+    public Vector3? OriginOf(ActorId who, Attack attack, in Standing own)
+    {
+        pendingMeleeCrosshairFocus = null;
+        if (who == actors.Player && attack.Speed <= 0f && attack.Cast is null
+            && actors.PlayerDoing.IsActing && actors.PlayerDoing.Into >= attack.WindUp - Due
+            && deeds.TryGetValue(attack.Deed, out ActiveDeed? deed)
+            && deed.StruckActors.Count < attack.Most)
+        {
+            pendingMeleeCrosshairFocus = CrosshairTarget(who, attack, deed.Aim, deed.StruckActors);
+        }
+        return who == actors.Player ? playerEye() : own.Feet + Vector3.UnitY * (own.Body.Height * 0.85f);
+    }
 
     public void Breakables(string place, Vector3 at, float reach, List<Breakable> into) =>
         props?.AppendBreakables(at, reach, into);
 
     public void Struck(ActorId who, Attack attack, Breakable met)
     {
+        // Shots resolve prop contact once in Ended(in ShotEnd) using the exact post-flight Shot.At and Way.
+        if (attack.Speed > 0f) return;
         if (props?.Find(met.Key) is not { } prop || actions.Action(attack.Name) is not { } definition) return;
         Vector3 origin = actors.Roster.PresenceOf(who) != Presence.Away
             ? (who == actors.Player ? playerEye() : actors.Roster.StandingOf(who).Middle)
             : prop.Position;
         Vector3 hitPoint = Vector3.Clamp(origin, met.Min, met.Max);
-        Vector3 direction = hitPoint - origin;
-        ReadOnlySpan<Shot> activeShots = Strikes.Shots;
-        for (int i = 0; i < activeShots.Length; i++)
-        {
-            if (activeShots[i].Attack.Deed != attack.Deed) continue;
-            direction = activeShots[i].Way;
-            hitPoint = Vector3.Clamp(activeShots[i].At, met.Min, met.Max);
-            break;
-        }
+        Vector3 direction = deeds.TryGetValue(attack.Deed, out ActiveDeed? activeDeed) && activeDeed.Aim.LengthSquared() > 1e-6f
+            ? activeDeed.Aim
+            : hitPoint - origin;
         if (direction.LengthSquared() < 1e-6f) direction = prop.Position - origin;
-        if (direction.LengthSquared() < 1e-6f) direction = -Vector3.UnitZ;
-        else direction = Vector3.Normalize(direction);
+        direction = direction.LengthSquared() < 1e-6f ? -Vector3.UnitZ : Vector3.Normalize(direction);
 
         string propNotice = prop.ApplyStrike(definition, origin, hitPoint, direction);
         if (deeds.TryGetValue(attack.Deed, out ActiveDeed? deed)) deed.HitAny = true;
@@ -189,6 +206,16 @@ internal sealed partial class CombatStrikes
 
     public void Ended(in ShotEnd end)
     {
+        if (end.On == EndedOn.Breakable && end.Thing is Breakable met
+            && props?.Find(met.Key) is { } prop
+            && actions.Action(end.Shot.Attack.Name) is { } struckDef)
+        {
+            Vector3 shotOrigin = end.Shot.At - end.Shot.Way * MathF.Max(0.01f, end.Shot.Gone);
+            string propNotice = prop.ApplyStrike(struckDef, shotOrigin, end.Shot.At, end.Shot.Way);
+            if (deeds.TryGetValue(end.Shot.Attack.Deed, out ActiveDeed? deed)) deed.HitAny = true;
+            if (end.Shot.By == actors.Player)
+                onPlayerPropHit?.Invoke(struckDef, propNotice);
+        }
         if (end.On != EndedOn.NoGround)
             onBurst?.Invoke(end.Shot.At);
         if (end.Shot.By == actors.Player && end.On is EndedOn.Wall or EndedOn.Reach

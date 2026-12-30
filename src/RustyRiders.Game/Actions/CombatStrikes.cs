@@ -56,7 +56,10 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     private Func<string, int>? getPlayerRounds;
     private string? pendingPlayerWeaponId;
     private Vector3 pendingPlayerAim = -Vector3.UnitZ;
+    private bool pendingPlayerHolds;
     private ulong lastPlayerStartedDeed;
+    private ulong pendingPlayerReleaseDeed;
+    private ActorId? pendingMeleeCrosshairFocus;
 
     internal CombatStrikes(
         LevelRoster actors,
@@ -86,6 +89,9 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     internal Blasts Blasts { get; }
     internal StrikeLog Log { get; }
     internal HitPipeline Pipeline => pipeline;
+    /// <summary>True when a held-ready player cast has been released via <see cref="ReleasePlayer"/> and awaits the next <see cref="Strikes.Step"/> handoff.</summary>
+    internal bool HasPendingPlayerRelease =>
+        !actors.Disposed && pendingPlayerReleaseDeed != 0 && actors.PlayerDoing.Ready is { } ready && ready.Deed == pendingPlayerReleaseDeed;
 
     internal void AttachProps(PhysicsProps? rangeProps) => props = rangeProps;
 
@@ -123,38 +129,66 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
         return ActionRefusal.None;
     }
 
-    /// <summary>Starts a player weapon or spell action through <see cref="Strikes"/>, prioritising any crosshair target for melee.</summary>
+    /// <summary>Starts a player weapon or spell action through <see cref="Strikes"/>; melee crosshair priority resolves live at strike time.</summary>
     internal bool BeginPlayer(ActionDefinition action, Vector3 aim, string? weaponId, out ulong started, bool holds = false)
     {
         started = 0;
         if (actors.Disposed) return false;
-        ActorId? crosshairTarget = action.Delivery.Kind == DeliveryKind.Melee
-            ? CrosshairTarget(actors.Player, action.Delivery.Range, aim)
-            : null;
         pendingPlayerWeaponId = weaponId;
         pendingPlayerAim = aim.LengthSquared() > 1e-6f ? Vector3.Normalize(aim) : -Vector3.UnitZ;
+        pendingPlayerHolds = holds && action.HoldsReady;
         try
         {
-            bool accepted = Strikes.Begin(actors.Player, action.Id, out started, aim: pendingPlayerAim, at: crosshairTarget, holds: holds);
+            // Never freeze a melee target at windup start: live view aim + strike-time crosshair priority govern what lands.
+            bool accepted = Strikes.Begin(actors.Player, action.Id, out started, aim: pendingPlayerAim, at: null, holds: pendingPlayerHolds);
             if (accepted && started != 0) lastPlayerStartedDeed = started;
             return accepted && started != 0;
         }
         finally
         {
             pendingPlayerWeaponId = null;
+            pendingPlayerHolds = false;
         }
     }
 
-    /// <summary>Updates the player's live aim during windup/strike so blows and shots go where the crosshair points.</summary>
+    /// <summary>
+    /// Releases a held-ready player cast (or queues release when still readying) or ends a channelled cast early via
+    /// <see cref="Strikes.LetsGo"/>. Returns false when nothing can be released.
+    /// </summary>
+    internal bool ReleasePlayer(Vector3 aim)
+    {
+        if (actors.Disposed) return false;
+        Doing doing = actors.PlayerDoing;
+        Vector3? normalized = aim.LengthSquared() > 1e-6f ? Vector3.Normalize(aim) : null;
+        ulong heldDeed = doing.Ready?.Deed
+            ?? (doing.IsActing && doing.Attack is { } active && deeds.TryGetValue(active.Deed, out ActiveDeed? d) && d.StartedHeld ? active.Deed : 0);
+        if (!Strikes.LetsGo(actors.Player, aim: normalized)) return false;
+        if (heldDeed != 0) pendingPlayerReleaseDeed = heldDeed;
+        if (normalized is Vector3 dir && heldDeed != 0 && deeds.TryGetValue(heldDeed, out ActiveDeed? deed))
+            deed.Aim = dir;
+        return true;
+    }
+
+    /// <summary>Cancels a held-ready or readying player cast (putting it away with 0 cost) or ends an active channel when keys are lost.</summary>
+    internal bool CancelPlayerHeld()
+    {
+        if (actors.Disposed) return false;
+        pendingPlayerReleaseDeed = 0;
+        if (Strikes.PutsAway(actors.Player)) return true;
+        if (actors.PlayerDoing.Is == DoingIs.Keeping) return Strikes.LetsGo(actors.Player);
+        return false;
+    }
+
+    /// <summary>Updates the player's live aim during windup, held readiness, channel or strike so blows and casts follow the crosshair.</summary>
     internal void SyncPlayerAim(Vector3 aim)
     {
-        if (actors.Disposed || !actors.PlayerDoing.IsActing || aim.LengthSquared() <= 1e-6f) return;
+        if (actors.Disposed || (!actors.PlayerDoing.IsActing && actors.PlayerDoing.Ready is null) || aim.LengthSquared() <= 1e-6f) return;
         Vector3 normalized = Vector3.Normalize(aim);
-        if (Strikes.Aim(actors.Player, normalized)
-            && actors.PlayerDoing.Attack is { } attack
-            && deeds.TryGetValue(attack.Deed, out ActiveDeed? deed))
+        if (Strikes.Aim(actors.Player, normalized))
         {
-            deed.Aim = normalized;
+            ulong deedId = actors.PlayerDoing.Attack?.Deed ?? actors.PlayerDoing.Ready?.Deed ?? 0;
+            if (deedId != 0 && deeds.TryGetValue(deedId, out ActiveDeed? deed))
+                deed.Aim = normalized;
         }
     }
 
@@ -194,7 +228,14 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
 
         StepCooldowns(seconds);
         StepGuards(seconds);
-        Strikes.Step(seconds);
+        try
+        {
+            Strikes.Step(seconds);
+        }
+        finally
+        {
+            pendingMeleeCrosshairFocus = null;
+        }
         AdvanceDeedsAndCues();
     }
 
@@ -202,6 +243,8 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     internal void InterruptPlayer()
     {
         if (actors.Disposed) return;
+        pendingPlayerReleaseDeed = 0;
+        pendingMeleeCrosshairFocus = null;
         Strikes.Drops(actors.Player);
         Strikes.PutsAway(actors.Player);
         actors.PlayerDoing.Stops();
@@ -266,23 +309,32 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
 
             Doing doing = rider.Doing;
             bool sameAttack = doing.IsActing && doing.Attack is { } active && active.Deed == deedId;
-            bool interrupted = !sameAttack && doing.Is is DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down;
+            bool isHeldReady = doing.Ready is { } ready && ready.Deed == deedId;
+            if (sameAttack && doing.IsRelease) deed.Released = true;
+            bool interrupted = !sameAttack && !isHeldReady && doing.Is is DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down;
             bool stillInFlight = HasShotForDeed(deedId);
 
             if (deed.Actor == actors.Player)
             {
-                float currentInto = sameAttack
-                    ? doing.Into
-                    : interrupted ? deed.LastInto : deed.TotalDuration;
+                if (pendingPlayerReleaseDeed == deedId && (deed.Released || (!sameAttack && !isHeldReady)))
+                    pendingPlayerReleaseDeed = 0;
 
-                if (!interrupted) EmitPlayerCues(deed, currentInto);
-                deed.LastInto = currentInto;
+                bool emitCues = !deed.StartedHeld || deed.Released;
+                if (emitCues && !isHeldReady)
+                {
+                    float currentInto = sameAttack
+                        ? doing.Into
+                        : interrupted ? deed.LastInto : deed.TotalDuration;
+
+                    if (!interrupted) EmitPlayerCues(deed, currentInto);
+                    deed.LastInto = currentInto;
+                }
 
                 // Report melee swing end (for wall-hit blocked feel / miss notice) once the strike phase completes.
                 if (deed.Action.Delivery.Kind == DeliveryKind.Melee && !deed.SwingReported && !interrupted)
                 {
                     float strikeEnd = (deed.Action.Timing.Windup + deed.Action.Timing.Commit) * deed.Scale;
-                    if (!sameAttack || doing.Is == DoingIs.Recovery || currentInto >= strikeEnd - Due)
+                    if (!sameAttack || doing.Is == DoingIs.Recovery || deed.LastInto >= strikeEnd - Due)
                     {
                         deed.SwingReported = true;
                         CheckPlayerMeleeWallAndMiss(deed);
@@ -290,7 +342,7 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
                 }
             }
 
-            if (!sameAttack && !stillInFlight)
+            if (!sameAttack && !isHeldReady && !stillInFlight)
                 finishedDeeds.Add(deedId);
         }
 
@@ -351,38 +403,51 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     }
 
     /// <summary>
-    /// Crosshair-first target finder for first-person player melee ("the view is the attack"): checks an exact gaze ray
-    /// first, then a 10 cm graze cylinder along the gaze line, both occluded by walls via <see cref="Barriers"/>.
+    /// Strike-time crosshair-first target finder for first-person player melee ("the view is the attack"): checks an
+    /// exact gaze ray first, then a 10 cm graze cylinder along the live aim, filtering strictly to targets that satisfy
+    /// <see cref="Strikes"/>'s reach, half-arc, attitude, and wall occlusion rules so <see cref="Strikes"/> always hits
+    /// the returned focus first.
     /// </summary>
-    private ActorId? CrosshairTarget(ActorId striker, float range, Vector3 aim)
+    private ActorId? CrosshairTarget(ActorId striker, Attack attack, Vector3 aim, HashSet<ActorId> alreadyStruck)
     {
         if (aim.LengthSquared() < 1e-6f || actors.Roster.PresenceOf(striker) == Presence.Away) return null;
         Vector3 way = Vector3.Normalize(aim);
         Vector3 from = playerEye();
-        float wallClear = actors.Barriers.Clear(Reaching.Blow, from, from + way * range);
+        float wallClear = actors.Barriers.Clear(attack.As, from, from + way * attack.Reach);
         Vector3 to = from + way * wallClear;
-        actors.Roster.Near(actors.Place, (from + to) * 0.5f, wallClear * 0.5f + 1.5f, crosshairNear);
+        actors.Roster.Near(actors.Place, from, attack.Reach, crosshairNear);
 
-        ActorId? exact = FindAlongGaze(striker, from, to, 0f);
-        return exact ?? FindAlongGaze(striker, from, to, CrosshairGrazeRadius);
+        ActorId? exact = FindAlongGaze(striker, attack, from, to, way, 0f, alreadyStruck);
+        return exact ?? FindAlongGaze(striker, attack, from, to, way, CrosshairGrazeRadius, alreadyStruck);
     }
 
-    private ActorId? FindAlongGaze(ActorId striker, Vector3 from, Vector3 to, float thickness)
+    private ActorId? FindAlongGaze(ActorId striker, Attack attack, Vector3 from, Vector3 to, Vector3 aim, float thickness, HashSet<ActorId> alreadyStruck)
     {
         ActorId? best = null;
         float bestDistance = float.MaxValue;
         foreach (ref readonly Standing met in crosshairNear.All)
         {
-            if (met.Who == striker || met.Fate != Fate.Alive || Spares(striker, met.Who)) continue;
+            if (met.Who == striker || met.Fate != Fate.Alive || alreadyStruck.Contains(met.Who) || BaseSpares(striker, met.Who)) continue;
+            if (met.From(from) > attack.Reach || !WithinHalfArc(attack, aim, met.Middle - from, met.Body.Radius)) continue;
             float near = Lines.Near(from, to, met.Feet, met.Body, out Vector3 on);
             if (near > met.Body.Radius + thickness) continue;
             float dist = Vector3.Distance(from, on);
             if (dist >= bestDistance) continue;
-            if (actors.Barriers.Stops(Reaching.Blow, from, met.Middle)) continue;
+            if (actors.Barriers.Stops(attack.As, from, met.Middle)) continue;
             best = met.Who;
             bestDistance = dist;
         }
         return best;
+    }
+
+    private static bool WithinHalfArc(Attack attack, Vector3 aim, Vector3 way, float radius)
+    {
+        Vector2 flat = new(way.X, way.Z), aimed = new(aim.X, aim.Z);
+        float far = flat.Length();
+        if (far <= radius || aimed.LengthSquared() < 1e-6f) return true;
+        float off = MathF.Acos(Math.Clamp(Vector2.Dot(flat / far, Vector2.Normalize(aimed)), -1f, 1f));
+        float most = attack.HalfArc + MathF.Asin(MathF.Min(1f, radius / far));
+        return off <= most;
     }
 
     private GuardNow GuardNowFor(RiderActor rider) => new()
@@ -404,13 +469,16 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
         onHit?.Invoke(outcome);
     }
 
-    private sealed class ActiveDeed(ActorId actor, ActionDefinition action, float scale, Vector3 aim, string? weaponId)
+    private sealed class ActiveDeed(ActorId actor, ActionDefinition action, float scale, Vector3 aim, string? weaponId, bool startedHeld)
     {
         internal ActorId Actor { get; } = actor;
         internal ActionDefinition Action { get; } = action;
         internal float Scale { get; } = scale;
         internal Vector3 Aim { get; set; } = aim;
         internal string? WeaponId { get; } = weaponId;
+        internal bool StartedHeld { get; } = startedHeld;
+        internal bool Released { get; set; }
+        internal HashSet<ActorId> StruckActors { get; } = [];
         internal float TotalDuration => Action.Duration * Scale;
         internal Vector3? Origin { get; set; }
         internal float CuedTo { get; set; } = -1f;
