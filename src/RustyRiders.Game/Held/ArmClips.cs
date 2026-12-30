@@ -115,7 +115,7 @@ internal sealed class ArmsLead
     }
 
     /// <summary>The clip for a hand's action, its idle loop at rest, or null (weapon-led) for an action without one.</summary>
-    internal ArmClipFrame? Frame(MotionClips? clips, ActionUser user)
+    internal ArmClipFrame? Frame(MotionClips? clips, DoingView user)
     {
         if (clips is null) return null;
         if (user.Current is not { } action) return new(clips.Idle.Clip, (float)(idle / clips.Idle.Seconds % 1));

@@ -88,7 +88,7 @@ public sealed class LevelRosterTests
             Assert.True(actors.Roster.TryGet(chaser.ActorId, out Actor? chaserActor));
             Assert.Equal(RiderSides.Hostile, chaserActor.Get<Side>().Name);
             Assert.Equal(1.2f, actors.Roster.StandingOf(chaser.ActorId).Yaw, 2);
-            product.Play.Enemies.Step(Dt, product.Play.Combat.Actor, advanceEffects: false);
+            product.Play.Enemies.Step(Dt, advanceEffects: false);
             Standing movedChaser = actors.Roster.StandingOf(chaser.ActorId);
             Assert.True(Vector3.Distance(chaser.Feet, movedChaser.Feet) < 1e-4f);
             Assert.Equal(chaser.Yaw, movedChaser.Yaw, 3);
@@ -170,28 +170,30 @@ public sealed class LevelRosterTests
             actors.OnHurt += (who, blow, lost) => hurts.Add((who, blow, lost));
             actors.OnFateChanged += change => fates.Add(change);
 
-            // 1. Non-lethal hit through ActionResolution routes through Harm.Hurt -> flinch + aggro without polling LastHealth.
-            ActionResolution resolution = new(engine, level.Session, product.Play.Mechanics, actors.Barriers);
-            ActionDefinition blade = product.Play.Combat.Action("blade-slash")!;
+            // 1. Non-lethal hit through Strikes + HitSteps routes through Harm.Hurt -> flinch + aggro without polling LastHealth.
+            product.Walker.Place(playerFeet, RustyRiders.Game.Player.Walker.YawDegreesToward(playerFeet, residentFeet), onFloor: true);
+            product.Play.Combat.Select(1); // rift-blade
+            Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
             int healthBefore = resident.Health;
-            int? dealt = resolution.Hit(blade, product.Play.Combat.Actor, resident);
-            Assert.NotNull(dealt);
-            Assert.True(dealt.Value > 0);
-            Assert.Equal(healthBefore - dealt.Value, resident.Health);
+            Assert.NotNull(product.Play.Combat.Use());
+            for (int i = 0; i < 40 && product.Play.Combat.Busy; i++)
+                product.Play.Strikes!.Step(Dt);
+            int dealt = healthBefore - resident.Health;
+            Assert.True(dealt > 0);
             Assert.Single(hurts);
             Assert.Equal(resident.ActorId, hurts[0].Who);
             Assert.Equal(actors.Player, hurts[0].Blow.By);
-            Assert.Equal(blade.Id, hurts[0].Blow.Cause);
-            Assert.Equal(dealt.Value, hurts[0].Lost);
+            Assert.Equal("blade-slash", hurts[0].Blow.Cause);
+            Assert.Equal(dealt, hurts[0].Lost);
             Assert.True(resident.HurtFor > 0f, "Expected Harm.Hurt to set flinch timer.");
             Assert.True(resident.Aware, "Expected Harm.Hurt to wake resident.");
             Assert.Empty(fates);
 
             // Step so the alerted resident claims a MeleeCircle slot around the player.
             for (int i = 0; i < 60; i++)
-                enemies.Step(Dt, product.Play.Combat.Actor, advanceEffects: false);
+                enemies.Step(Dt, advanceEffects: false);
             MeleeCircle circle = enemies.MeleeCircle!;
-            Assert.True(circle.Holds(resident.Entity, product.Play.Combat.Actor.Entity),
+            Assert.True(circle.Holds(resident.Entity, actors.Player.Value),
                 "Expected aware melee resident to hold a MeleeCircle slot.");
 
             // 2. Killing blow fires FateChanged once, releases MeleeCircle slot, queues loot drop, and records corpse.
@@ -205,8 +207,8 @@ public sealed class LevelRosterTests
             Assert.Equal(actors.Player, fates[0].By);
             Assert.False(resident.Alive);
             Assert.DoesNotContain(resident, enemies.Roster);
-            Assert.DoesNotContain(resident.Entity, circle.HoldersOf(product.Play.Combat.Actor.Entity));
-            Assert.DoesNotContain(resident.Entity, circle.WaitingFor(product.Play.Combat.Actor.Entity));
+            Assert.DoesNotContain(resident.Entity, circle.HoldersOf(actors.Player.Value));
+            Assert.DoesNotContain(resident.Entity, circle.WaitingFor(actors.Player.Value));
             Assert.Contains(resident, enemies.Corpses);
             Assert.Contains(resident, enemies.TakeFallen());
 
@@ -639,12 +641,12 @@ public sealed class LevelRosterTests
             int countBefore = enemies.AliveCount;
             ulong removedObjectId = 4_000_000UL + toRemove.ActorId.Value;
 
-            // Before removal, resident appears in LevelRoster, Enemies.Living, and EnemyView.Facts.
+            // Before removal, resident appears in LevelRoster, Enemies.Roster, and EnemyView.Facts.
             Assert.Contains(toRemove, actors.LivingEnemies);
-            Assert.Contains(toRemove, enemies.Living);
+            Assert.Contains(toRemove, enemies.Roster);
             Assert.Contains(enemies.Facts(), f => f.ObjectId == removedObjectId);
 
-            // 1. Direct roster removal + settle without resetting EnemyDirector updates Living, Roster and EnemyView immediately.
+            // 1. Direct roster removal + settle without resetting EnemyDirector updates Roster and EnemyView immediately.
             actors.RemoveActor(toRemove.ActorId, "direct-removal");
             actors.Settle();
 
@@ -652,17 +654,15 @@ public sealed class LevelRosterTests
             Assert.False(actors.Ledger.Knows(toRemove.ActorId));
             Assert.DoesNotContain(toRemove, actors.LivingEnemies);
             Assert.DoesNotContain(toRemove, actors.CorpseEnemies);
-            Assert.DoesNotContain(toRemove, enemies.Living);
             Assert.DoesNotContain(toRemove, enemies.Roster);
             Assert.Equal(countBefore - 1, enemies.AliveCount);
             Assert.DoesNotContain(enemies.Facts(), f => f.ObjectId == removedObjectId);
             enemies.Animate();
 
-            // 2. Killing a resident drops it from Living while retaining it as a corpse in LevelRoster until ClearCorpse + Settle.
+            // 2. Killing a resident drops it from LivingEnemies/Roster while retaining it as a corpse in LevelRoster until ClearCorpse + Settle.
             HarmDone lethal = actors.Harm.Hurt(toKill.ActorId, new Blow(toKill.Health + 50, "test-kill", actors.Player));
             Assert.True(lethal.Died);
             Assert.DoesNotContain(toKill, actors.LivingEnemies);
-            Assert.DoesNotContain(toKill, enemies.Living);
             Assert.DoesNotContain(toKill, enemies.Roster);
             Assert.Contains(toKill, actors.CorpseEnemies);
             Assert.Contains(toKill, enemies.Corpses);

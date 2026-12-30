@@ -3,6 +3,10 @@ using RustyRiders.Game.Content;
 
 namespace RustyRiders.Game.Actions;
 
+/// <summary>Phase of an authored action (used for mid-phase <see cref="ActionEvent"/> cues and held animation sampling).</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<ActionPhase>))]
+internal enum ActionPhase { Ready, Windup, Commit, Recovery }
+
 /// <summary>What happens at an action's event, besides its landing; each is a cue its owners play.</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<ActionCue>))]
 internal enum ActionCue

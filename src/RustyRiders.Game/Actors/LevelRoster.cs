@@ -2,7 +2,6 @@ using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.Entities;
 using Rusty.Engine.Mechanics;
-using RustyRiders.Game.Actions;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Enemies;
 using RustyRiders.Game.Mechanics;
@@ -33,7 +32,6 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
     private readonly PlayerVitals vitals;
     private readonly Dictionary<ActorId, PendingSpawn> pending = [];
     private readonly List<Enemy> livingEnemies = [];
-    private readonly List<IActionActor> livingEnemyTargets = [];
     private readonly List<Enemy> corpseEnemies = [];
     private readonly List<TrainingDummy> dummies = [];
     private BodySize playerBody;
@@ -63,6 +61,7 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         Sides = new Sides(Ledger, Roster, RiderSides.Between);
         Barriers = new Barriers(spatial, session);
 
+        PlayerDoing = new Doing { Guard = new Guard() };
         Player = Ledger.Know(ActorOrigin.Named(PlayerName));
         Roster.Send(Player, Whereabouts.At(new Spot(Place, playerFeet, playerYaw)));
         Roster.Step(0);
@@ -77,12 +76,12 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
     internal Sides Sides { get; }
     internal Barriers Barriers { get; }
     internal ActorId Player { get; }
+    /// <summary>The player's single authoritative <see cref="Doing"/> component in this scene's <see cref="Roster"/>.</summary>
+    internal Doing PlayerDoing { get; }
     internal bool PlayerDefeated { get; private set; }
     internal bool Disposed { get; private set; }
     /// <summary>Live enemies currently registered in this <see cref="LevelRoster"/>.</summary>
     internal IReadOnlyList<Enemy> LivingEnemies => livingEnemies;
-    /// <summary>Live enemies projected as <see cref="IActionActor"/> targets for combat resolution.</summary>
-    internal IReadOnlyList<IActionActor> LivingEnemyTargets => livingEnemyTargets;
     /// <summary>Fallen enemy corpses retained in this <see cref="LevelRoster"/> until cleared.</summary>
     internal IReadOnlyList<Enemy> CorpseEnemies => corpseEnemies;
     internal IReadOnlyList<TrainingDummy> Dummies => dummies;
@@ -103,9 +102,11 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
     {
         ObjectDisposedException.ThrowIf(Disposed, this);
         ActorId id = Roster.Make(ActorOrigin.Made(kind.Id, Place), new Spot(Place, feet, yaw));
-        Enemy enemy = new(id, kind, mechanics, feet, role, body) { Yaw = yaw };
+        Doing doing = new() { Guard = kind.Guard is not null ? new Guard() : null };
+        Enemy enemy = new(id, kind, mechanics, feet, role, body, doing) { Yaw = yaw };
         string side = role == EnemyRole.Wanderer ? RiderSides.Target : RiderSides.Hostile;
-        pending[id] = new PendingSpawn(new Body(body), side, new RiderActor(RiderRole.Enemy, enemy.Stats, enemy: enemy));
+        pending[id] = new PendingSpawn(new Body(body), side,
+            new RiderActor(RiderRole.Enemy, kind.Name, enemy.Stats, doing, kind.EffectiveReels, enemy: enemy, guardConfig: kind.Guard));
         enemy.Stats.BindHealth(this, id);
         if (settle) Roster.Step(Roster.Now);
         return enemy;
@@ -116,12 +117,26 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
     {
         ObjectDisposedException.ThrowIf(Disposed, this);
         ActorId id = Roster.Make(ActorOrigin.Made("training-dummy", Place), new Spot(Place, feet, 0f));
-        TrainingDummy dummy = new(id, definition, mechanics, feet);
-        pending[id] = new PendingSpawn(new Body(dummy.BodySize), RiderSides.Target, new RiderActor(RiderRole.Dummy, dummy.Stats, dummy: dummy));
+        Doing doing = new();
+        TrainingDummy dummy = new(id, definition, mechanics, feet, doing);
+        pending[id] = new PendingSpawn(new Body(dummy.BodySize), RiderSides.Target,
+            new RiderActor(RiderRole.Dummy, definition.Name, dummy.Stats, doing, RiderActor.DummyReels, dummy: dummy));
         dummy.Stats.BindHealth(this, id);
         dummies.Add(dummy);
         if (settle) Roster.Step(Roster.Now);
         return dummy;
+    }
+
+    /// <summary>Looks up the <see cref="RiderActor"/> part for any loaded actor in this roster.</summary>
+    internal bool TryGetRider(ActorId who, out RiderActor rider)
+    {
+        if (!Disposed && Roster.TryGet(who, out Actor? actor) && actor.TryGet(out RiderActor? found))
+        {
+            rider = found;
+            return true;
+        }
+        rider = null!;
+        return false;
     }
 
     /// <summary>Syncs the player's physical feet, yaw, and stance body size from <see cref="Walker"/> into <see cref="Roster"/>.</summary>
@@ -159,7 +174,7 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         }
     }
 
-    /// <summary>Advances only training-dummy effects when <see cref="PlayerCombat.Step"/> is stepped standalone in tests.</summary>
+    /// <summary>Advances only training-dummy effects when stepped standalone in tests.</summary>
     internal void AdvanceDummyEffects(float seconds)
     {
         if (Disposed || seconds <= 0f) return;
@@ -256,7 +271,6 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         }
         pending.Clear();
         livingEnemies.Clear();
-        livingEnemyTargets.Clear();
         corpseEnemies.Clear();
         dummies.Clear();
         Roster.LeaveAll(Place);

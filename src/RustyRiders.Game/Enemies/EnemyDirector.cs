@@ -5,6 +5,7 @@ using RustyRiders.Game.Actors;
 using RustyRiders.Game.Content;
 using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
+using RustyWorlds.Actors;
 using RustyWorlds.Between;
 using RustyWorlds.Walking;
 
@@ -14,8 +15,8 @@ namespace RustyRiders.Game.Enemies;
 /// A level's enemies and its chase: residents wait at the resident spots until they see or hear the player (or are
 /// hurt), searching last-seen spots if line of sight breaks; after the chase timer, waves come through the entry portal,
 /// larger and more often each time, and always know where the player is. Navigation, body separation, pursuit and melee
-/// turn-taking run through <see cref="RustyWorlds.Walking"/> while each enemy's physical body advances via Engine
-/// character steps. Everything advances only on the world seconds passed to <see cref="Step"/>.
+/// turn-taking run through <see cref="RustyWorlds.Walking"/> while attacks, lunges, shots, pressure and hit reactions
+/// execute through the shared per-scene <see cref="CombatStrikes"/>. Everything advances only on admitted world seconds.
 /// </summary>
 internal sealed class EnemyDirector : IDisposable
 {
@@ -44,10 +45,9 @@ internal sealed class EnemyDirector : IDisposable
     private readonly List<Enemy> stepSnapshot = [];
     private readonly EnemyCrowd crowd;
     private readonly ulong[] grids = new ulong[1];
-    private readonly IActionActor[] playerTarget = new IActionActor[1];
     private LevelRoster? actors;
+    private CombatStrikes? combat;
     private Action<int>? onTargetCountChanged;
-    private ActionResolution? resolution;
     private LevelNavigation? navigation;
     private WalkGrid? rangeGrid;
     private Wayfinder? ways;
@@ -76,7 +76,7 @@ internal sealed class EnemyDirector : IDisposable
             float radius = MathF.Min(kind.Look.Size[0], kind.Look.Size[2]) / 2f;
             CharacterControllerConfig body = baseline with
             {
-                Shape = baseline.Shape with { StandingHeight = kind.Look.Size[1], CrouchedHeight = kind.Look.Size[1] * .6f, Radius = radius }, // enemies never crouch; the Engine wants a lower crouch
+                Shape = baseline.Shape with { StandingHeight = kind.Look.Size[1], CrouchedHeight = kind.Look.Size[1] * .6f, Radius = radius },
                 Ground = baseline.Ground with
                 {
                     ForwardSpeed = kind.Speed,
@@ -94,21 +94,21 @@ internal sealed class EnemyDirector : IDisposable
         bolt = engine.Graphics.CreatePrimitive(new PrimitiveAppearanceRequest(PrimitiveGeometry.Sphere, false, new Color(.6f, .9f, 1, 1)));
     }
 
-    /// <summary>The living enemies projected from the active <see cref="LevelRoster"/>, for the player's actions to hit.</summary>
-    internal IReadOnlyList<IActionActor> Living => actors is { Disposed: false } ? actors.LivingEnemyTargets : [];
+    internal EnemyCatalog Catalog => catalog;
     /// <summary>The typed live enemy roster projected from the active <see cref="LevelRoster"/>.</summary>
     internal IReadOnlyList<Enemy> Roster => actors is { Disposed: false } ? actors.LivingEnemies : [];
     /// <summary>Retained corpses currently projected from the active <see cref="LevelRoster"/>.</summary>
     internal IReadOnlyList<Enemy> Corpses => actors is { Disposed: false } ? actors.CorpseEnemies : [];
     internal MeleeCircle? MeleeCircle => meleeCircle;
     internal int AliveCount => actors is { Disposed: false } ? actors.LivingEnemies.Count : 0;
-    internal bool Active => resolution is not null;
+    internal bool Active => session is not null;
 
-    /// <summary>Binds this director to the active scene's <see cref="LevelRoster"/> harm, fate and removal callbacks.</summary>
-    internal void Attach(LevelRoster? levelActors, Action<int>? targetCountChanged = null)
+    /// <summary>Binds this director to the active scene's <see cref="LevelRoster"/> and shared <see cref="CombatStrikes"/>.</summary>
+    internal void Attach(LevelRoster? levelActors, CombatStrikes? levelCombat = null, Action<int>? targetCountChanged = null)
     {
         actors?.SetEnemyHandlers(null, null, null);
         actors = levelActors;
+        combat = levelCombat;
         onTargetCountChanged = targetCountChanged;
         actors?.SetEnemyHandlers(HandleHurt, HandleDied, HandleRemoved);
     }
@@ -129,7 +129,6 @@ internal sealed class EnemyDirector : IDisposable
         rangeGrid = null;
         session = level.Session;
         navigation = level.Navigation;
-        resolution = new ActionResolution(engine, level.Session, mechanics, actors?.Barriers);
         entry = level.Points.Entry;
         depth = runDepth;
         random = new Random(seed);
@@ -151,7 +150,6 @@ internal sealed class EnemyDirector : IDisposable
         session = rangeSession;
         navigation = null;
         rangeArea = area;
-        resolution = new ActionResolution(engine, rangeSession, mechanics, actors?.Barriers);
         random = new Random(seed);
 
         CharacterControllerConfig character = engine.Spatial.DefaultCharacterControllerConfig();
@@ -171,7 +169,7 @@ internal sealed class EnemyDirector : IDisposable
         };
         rangeGrid = new WalkGrid(engine.Spatial, rangeSession, config);
         rangeGrid.Derive(new Vector3(area.Min.X - 2f, -1f, area.Min.Y - 2f), new Vector3(area.Max.X + 2f, 4f, area.Max.Y + 2f));
-        ConfigureWalking(rangeSession, rangeGrid, RangeAgentRadius, RangeAgentHeight, RangeVisitedCells, withPursuit: false);
+        ConfigureWalking(rangeSession, rangeGrid, RangeAgentRadius, RangeAgentHeight, RangeVisitedCells, withPursuit: true);
         RespawnRange();
     }
 
@@ -182,7 +180,6 @@ internal sealed class EnemyDirector : IDisposable
         ForgetAll();
         actors?.RemoveAllEnemies("respawn-range");
         fallen.Clear();
-        resolution?.Clear();
         view.RetireAll();
         actors?.Settle();
         foreach ((string kindId, Vector3 feet) in area.Spawns)
@@ -203,6 +200,8 @@ internal sealed class EnemyDirector : IDisposable
     {
         EnemyKind kind = catalog.Kind(kindId);
         Enemy spawned = RequireRoster().SpawnEnemy(kind, mechanics, feet, yaw, role, BodyFor(kind), settle: true);
+        if (role == EnemyRole.Chaser)
+            combat?.MarkHostile(spawned.ActorId, actors!.Player);
         onTargetCountChanged?.Invoke(AliveCount);
         return spawned;
     }
@@ -216,13 +215,12 @@ internal sealed class EnemyDirector : IDisposable
 
     /// <summary>One line per enemy: kind, role, awareness, pursuit state, melee turn, health and place relative to a point.</summary>
     internal IEnumerable<string> Describe(Vector3 from) => Roster.Select(e => FormattableString.Invariant(
-        $"{e.Entity} {e.Kind.Id} {e.Role}{(e.Aware ? " aware" : "")}{(e.Pursuit.State != PursuitState.Idle ? " " + e.Pursuit.State : "")}{(e.MeleeTurn is MeleeTurnKind.Slot or MeleeTurnKind.Wait ? " [" + e.MeleeTurn + "]" : "")} health {e.Health} at {e.Feet.X:0.0},{e.Feet.Z:0.0} ({Vector3.Distance(e.Feet, from):0.0} m){(e.User.Busy ? " " + e.User.Phase : "")}{(e.Waypoint is { } w ? $" → {w.X:0.0},{w.Z:0.0} ({e.Route})" : "")}"));
+        $"{e.Entity} {e.Kind.Id} {e.Role}{(e.Aware ? " aware" : "")}{(e.Pursuit.State != PursuitState.Idle ? " " + e.Pursuit.State : "")}{(e.MeleeTurn is MeleeTurnKind.Slot or MeleeTurnKind.Wait ? " [" + e.MeleeTurn + "]" : "")} health {e.Health} at {e.Feet.X:0.0},{e.Feet.Z:0.0} ({Vector3.Distance(e.Feet, from):0.0} m){(e.Doing.Is != DoingIs.Free ? " " + e.Doing.Is : "")}{(e.Waypoint is { } w ? $" → {w.X:0.0},{w.Z:0.0} ({e.Route})" : "")}"));
 
     /// <summary>No level (the gallery): no enemies and no chase.</summary>
     internal void Leave()
     {
         Clear();
-        resolution = null;
         navigation = null;
         rangeGrid = null;
         ways = null;
@@ -233,12 +231,35 @@ internal sealed class EnemyDirector : IDisposable
     }
 
     /// <summary>
-    /// Advances the chase, every enemy's senses, pursuit/walking step, physical body and action, and their shots, by
-    /// admitted world seconds. <paramref name="player"/> is who they hunt and hit.
+    /// Standalone step used by focused walking/enemy tests: runs decisions, advances the shared <see cref="CombatStrikes"/>,
+    /// steps enemy capsules with pushes, and reconciles vitals/effects.
     /// </summary>
-    internal void Step(float seconds, IActionActor player, bool advanceEffects = true)
+    internal void Step(float seconds, bool advanceEffects = true)
     {
-        if (seconds <= 0f || resolution is null || session is null) return;
+        if (seconds <= 0f || session is null || actors is null || actors.Disposed) return;
+        actors.CheckVitals();
+        if (advanceEffects)
+        {
+            actors.AdvanceEffects(seconds);
+            actors.CheckVitals();
+        }
+        StepDecisions(seconds);
+        combat?.Step(seconds);
+        StepBodies(seconds);
+        if (advanceEffects)
+        {
+            actors.CheckVitals();
+            actors.Settle();
+        }
+    }
+
+    /// <summary>
+    /// Phase 1 of a world step (before <see cref="CombatStrikes.Step"/>): escalates the chase, senses the player,
+    /// updates pursuit/walking goals, and begins due enemy attacks through <see cref="CombatStrikes"/>.
+    /// </summary>
+    internal void StepDecisions(float seconds)
+    {
+        if (seconds <= 0f || session is null || actors is null || actors.Disposed) return;
         walkStep++;
         if (rangeArea is null && navigation is not null)
         {
@@ -250,20 +271,12 @@ internal sealed class EnemyDirector : IDisposable
             rangeGrid?.Update();
         }
 
-        // Reconcile any externally depleted health (and advance effects when called standalone outside Play.Step).
-        actors?.CheckVitals();
-        if (advanceEffects)
-        {
-            actors?.AdvanceEffects(seconds);
-            actors?.CheckVitals();
-        }
-
-        SpatialEntityCollider playerBox = player.Hitbox;
-        Vector3 playerFeet = new((playerBox.Min.X + playerBox.Max.X) * .5f, playerBox.Min.Y, (playerBox.Min.Z + playerBox.Max.Z) * .5f);
-        float playerRadius = MathF.Max(0.1f, MathF.Min(playerBox.Max.X - playerBox.Min.X, playerBox.Max.Z - playerBox.Min.Z) * .5f);
-        float playerHeight = MathF.Max(0.2f, playerBox.Max.Y - playerBox.Min.Y);
-        crowd.SetPlayer(player.Alive ? new Walker(player.Entity, playerFeet, 0f, new BodySize(playerRadius, playerHeight)) : null);
-        playerTarget[0] = player;
+        bool playerAlive = actors.Ledger.FateOf(actors.Player) == Fate.Alive;
+        Standing playerStanding = actors.Roster.StandingOf(actors.Player);
+        Vector3 playerFeet = playerStanding.Feet;
+        Vector3 playerEye = playerFeet + Vector3.UnitY * (playerStanding.Body.Height * 0.9f);
+        float playerRadius = MathF.Max(0.1f, playerStanding.Body.Radius);
+        crowd.SetPlayer(playerAlive ? new Walker(actors.Player.Value, playerFeet, 0f, playerStanding.Body) : null);
 
         EnemyWalkingTuning walking = catalog.Chase.EffectiveWalking;
         PursuitSearch search = walking.ToSearch();
@@ -276,42 +289,93 @@ internal sealed class EnemyDirector : IDisposable
         {
             Enemy enemy = stepSnapshot[i];
             enemy.HurtFor = MathF.Max(0f, enemy.HurtFor - seconds);
+            enemy.HasPendingWalk = false;
             if (!enemy.Alive) continue;
             if (enemy.Role == EnemyRole.Wanderer)
             {
-                MoveWanderer(enemy, seconds);
+                DecideWanderer(enemy, seconds);
                 continue;
             }
 
             float distance = PlanarDistance(enemy.Feet, playerFeet);
-            bool sees = player.Alive && resolution.Clear(enemy.Eye, player.Eye);
-            bool noticed = Sense(enemy, player, playerFeet, distance, sees);
-            StepHostile(enemy, player, playerFeet, playerRadius, distance, sees, noticed, seconds, walking, search);
-            if (enemy.User.Step(seconds) is { } landed && enemy.Alive)
-                resolution.Land(landed, enemy, enemy.User.Aim, playerTarget, enemy.User.Scale);
+            bool sees = playerAlive && !actors.Barriers.Stops(Reaching.Look, enemy.Eye, playerEye);
+            bool noticed = Sense(enemy, playerAlive, playerFeet, distance, sees);
+            DecideHostile(enemy, playerAlive, playerFeet, playerRadius, distance, sees, noticed, seconds, walking, search);
         }
         stepSnapshot.Clear();
-
-        resolution.Step(seconds, playerTarget);
-        if (advanceEffects)
-        {
-            actors?.CheckVitals();
-            actors?.Settle();
-        }
-        playerTarget[0] = null!;
     }
 
-    /// <summary>Enemies (as their models, or boxes) and retained corpses projected from <see cref="LevelRoster"/>, and their shots.</summary>
+    /// <summary>
+    /// Phase 2 of a world step (after <see cref="CombatStrikes.Step"/>): steps physical capsules for every non-lunging
+    /// enemy, feeding <see cref="Doing.Goes"/> pushes and knockback into <see cref="ISpatialService.ProposeCharacterStep"/>.
+    /// </summary>
+    internal void StepBodies(float seconds)
+    {
+        if (seconds <= 0f || session is null || actors is null || actors.Disposed) return;
+        IReadOnlyList<Enemy> living = Roster;
+        stepSnapshot.Clear();
+        for (int i = 0; i < living.Count; i++) stepSnapshot.Add(living[i]);
+
+        for (int i = 0; i < stepSnapshot.Count; i++)
+        {
+            Enemy enemy = stepSnapshot[i];
+            if (!enemy.Alive || enemy.Doing.IsComing) continue;
+            bool cannotWalk = enemy.Doing.IsActing
+                || enemy.Doing.Is is DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down
+                || enemy.Stats.Effects.Stunned;
+            WalkStep walk = !cannotWalk && enemy.HasPendingWalk ? enemy.PendingWalk : Stay(enemy);
+            float paceScale = enemy.HasPendingWalk ? enemy.PendingPaceScale : enemy.Pace;
+            StepBody(enemy, in walk, seconds, paceScale, enemy.Doing.Goes());
+        }
+        stepSnapshot.Clear();
+    }
+
+    /// <summary>
+    /// Callback wired to <see cref="IStrikeRules.Comes"/>: turns and lunges an enemy physically through Engine
+    /// character steps (stopping cleanly at walls and obstacles) and syncs its transform immediately into <see cref="Roster"/>.
+    /// </summary>
+    internal void MoveLungeStep(Enemy enemy, in LungeStep step, float seconds)
+    {
+        if (session is null || actors is null || actors.Disposed || !enemy.Alive) return;
+        enemy.Yaw = step.Yaw;
+        Vector3 delta = step.By + enemy.Doing.Goes();
+        Vector3 knockback = enemy.Stats.Effects.KnockbackVelocity(enemy.Feet);
+        if (seconds < 1e-4f && delta.LengthSquared() < 1e-10f && knockback.LengthSquared() < 1e-8f)
+        {
+            actors.SyncTransform(enemy.ActorId, enemy.Feet, enemy.Yaw);
+            return;
+        }
+        float dt = MathF.Max(1e-4f, seconds);
+        Vector3 externalVelocity = delta / dt + knockback;
+        CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(
+            session,
+            enemy.Centre,
+            enemy.Motion,
+            default,
+            ReadOnlyMemory<CharacterObstacle>.Empty,
+            ReadOnlyMemory<CharacterMeshInstance>.Empty,
+            bodies[enemy.Kind.Id],
+            new CharacterControllerCommand(Vector2.Zero, enemy.Yaw, false, false, false, externalVelocity, Vector3.Zero, dt, ++enemy.Sequence)));
+        enemy.Centre = receipt.Transform.Translation;
+        enemy.Motion = receipt.Motion;
+        actors.SyncTransform(enemy.ActorId, enemy.Feet, enemy.Yaw);
+    }
+
+    /// <summary>Enemies (as their models, or boxes) and retained corpses projected from <see cref="LevelRoster"/>, and enemy shots from <see cref="Strikes"/>.</summary>
     internal IEnumerable<AppearanceFact> Facts()
     {
         ulong id = FirstObjectId;
         foreach (AppearanceFact body in view.Facts(Roster, Corpses)) yield return body;
-        foreach (Projectile shot in resolution?.Projectiles ?? [])
-            yield return new AppearanceFact(id++, false, 0, new Transform(shot.Position, Quaternion.Identity, new Vector3(.25f)), bolt, true, RenderLayer.Scene);
+        if (combat is null || actors is null || actors.Disposed) yield break;
+        foreach (Shot shot in combat.Strikes.Shots.ToArray())
+        {
+            if (shot.By == actors.Player) continue;
+            yield return new AppearanceFact(id++, false, 0, new Transform(shot.At, Quaternion.Identity, new Vector3(.25f)), bolt, true, RenderLayer.Scene);
+        }
     }
 
     /// <summary>Sets the models' clips from the <see cref="LevelRoster"/> projection; call after the snapshot holding their bodies is published.</summary>
-    internal void Animate() => view.Animate(Roster, Corpses);
+    internal void Animate() => view.Animate(Roster, Corpses, combat);
 
     /// <summary>Models or clips that did not open (those kinds are drawn as boxes).</summary>
     internal IReadOnlyList<string> Problems => view.Problems;
@@ -319,7 +383,7 @@ internal sealed class EnemyDirector : IDisposable
     /// <summary>The chase line (time to the chase or the next wave, or the warning) and how many enemies are about.</summary>
     internal (string Chase, string Hostiles) Hud()
     {
-        if (resolution is null) return ("", "");
+        if (session is null) return ("", "");
         ChaseMessages text = catalog.Text;
         int alive = AliveCount;
         string hostiles = alive == 0 ? "" : Template.Fill(text.Alive, ("count", alive));
@@ -395,7 +459,13 @@ internal sealed class EnemyDirector : IDisposable
             Spawn(ChaseTuning.Pick(chase.WaveKinds, random), entry, EnemyRole.Chaser);
             spawned++;
         }
-        if (spawned > 0) actors?.Settle();
+        if (spawned > 0)
+        {
+            actors?.Settle();
+            if (combat is not null && actors is not null)
+                foreach (Enemy e in Roster)
+                    if (e.Role == EnemyRole.Chaser) combat.MarkHostile(e.ActorId, actors.Player);
+        }
         wave++;
         waveLeft = MathF.Max(chase.WaveSeconds.Minimum, chase.WaveSeconds.At(depth) - chase.WaveShrink * wave);
     }
@@ -414,7 +484,11 @@ internal sealed class EnemyDirector : IDisposable
     {
         enemy.HurtFor = Flinch;
         enemy.HurtSinceSense = true;
-        if (enemy.Role == EnemyRole.Resident) enemy.Aware = true;
+        if (enemy.Role == EnemyRole.Resident)
+        {
+            enemy.Aware = true;
+            if (actors is not null) combat?.MarkHostile(enemy.ActorId, actors.Player);
+        }
     }
 
     private void HandleDied(Enemy enemy)
@@ -438,14 +512,15 @@ internal sealed class EnemyDirector : IDisposable
 
     // A resident notices the player it sees (within sight & FOV until already aware), hears within hearing, or when hurt.
     // A wave chaser always knows where the living player is.
-    private static bool Sense(Enemy enemy, IActionActor player, Vector3 playerFeet, float distance, bool sees)
+    private bool Sense(Enemy enemy, bool playerAlive, Vector3 playerFeet, float distance, bool sees)
     {
         bool hurtNow = enemy.HurtSinceSense;
         enemy.HurtSinceSense = false;
-        if (!player.Alive) return false;
+        if (!playerAlive) return false;
         if (enemy.Role == EnemyRole.Chaser)
         {
             enemy.Aware = true;
+            combat?.MarkHostile(enemy.ActorId, actors!.Player);
             return true;
         }
         bool heard = distance <= enemy.Kind.Hearing;
@@ -466,18 +541,21 @@ internal sealed class EnemyDirector : IDisposable
         if (hurtNow || heard || spotted)
         {
             enemy.Aware = true;
+            combat?.MarkHostile(enemy.ActorId, actors!.Player);
             return true;
         }
         // If Aware was enabled before Pursuit recorded a target, seed LastSeen once so it searches from there.
         return enemy.Aware && enemy.Pursuit.Target is null;
     }
 
-    private void StepHostile(Enemy enemy, IActionActor player, Vector3 playerFeet, float playerRadius, float distance,
+    private void DecideHostile(Enemy enemy, bool playerAlive, Vector3 playerFeet, float playerRadius, float distance,
         bool sees, bool noticed, float seconds, EnemyWalkingTuning walking, PursuitSearch search)
     {
         ActionDefinition action = actions.Action(enemy.Kind.Action)!;
-        bool acting = enemy.User.Busy || enemy.Stats.Effects.Stunned;
-        bool ready = !acting && player.Alive && enemy.User.Readiness(action) == ActionRefusal.None;
+        Doing doing = enemy.Doing;
+        bool stunned = enemy.Stats.Effects.Stunned;
+        bool acting = doing.IsActing || doing.Is is DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down || stunned;
+        bool ready = !acting && playerAlive && combat is not null && combat.Readiness(enemy.ActorId, action) == ActionRefusal.None;
         bool melee = enemy.Kind.KeepAway <= 0f;
 
         PursuitMove move;
@@ -520,7 +598,7 @@ internal sealed class EnemyDirector : IDisposable
         float pace = enemy.Pace;
         float stride = MathF.Max(1e-3f, enemy.Kind.Speed * MathF.Max(pace, 0.01f) * seconds);
         Gait gait = new(stride, seconds, grids, queryVisitedCells, walkStep);
-        Quarry? quarry = player.Alive ? new Quarry(player.Entity, playerFeet, playerRadius, noticed, sees, distance) : null;
+        Quarry? quarry = playerAlive ? new Quarry(actors!.Player.Value, playerFeet, playerRadius, noticed, sees, distance) : null;
 
         PursuitStep next = pursuit!.Step(EnemyCrowd.Of(enemy), ref enemy.Pursuit, quarry, order, gait);
         enemy.Route = next.Walk.Route;
@@ -529,15 +607,14 @@ internal sealed class EnemyDirector : IDisposable
         enemy.Waypoint = next.State == PursuitState.Idle ? null : next.Walk.Waypoint ?? next.Walk.Feet;
         if (next.State == PursuitState.Lost) enemy.Aware = false;
 
-        if (next.StrikeDue)
+        if (next.StrikeDue && combat is not null)
         {
-            Vector3 toEye = player.Eye - enemy.Eye;
-            Vector3 aim = toEye.LengthSquared() > 1e-6f ? Vector3.Normalize(toEye) : Facing.Forward(enemy.Yaw);
-            enemy.User.Begin(action, aim, enemy.ActionTime);
-            acting = true;
+            if (combat.BeginEnemy(enemy, action, actors!.Player))
+                acting = true;
         }
 
-        if (!enemy.Stats.Effects.Stunned)
+        // While lunging, IStrikeRules.Comes owns turning and body motion directly.
+        if (!doing.IsComing && !stunned && doing.Is is not (DoingIs.Flinch or DoingIs.Stagger or DoingIs.Down))
         {
             if (noticed && sees && (acting || next.State is PursuitState.Strike or PursuitState.Retreat or PursuitState.Wait or PursuitState.Idle))
                 FaceToward(enemy, Facing.Yaw(playerFeet - enemy.Feet, enemy.Yaw), seconds);
@@ -545,15 +622,18 @@ internal sealed class EnemyDirector : IDisposable
                 FaceToward(enemy, next.Walk.Yaw, seconds);
         }
 
-        StepBody(enemy, acting ? Stay(enemy) : next.Walk, seconds, pace);
+        enemy.PendingWalk = acting ? Stay(enemy) : next.Walk;
+        enemy.PendingPaceScale = pace;
+        enemy.HasPendingWalk = true;
     }
 
     // A range wanderer strolls calmly between random points inside its authored area, using Wayfinder + KeepApart so targets never stack.
-    private void MoveWanderer(Enemy enemy, float seconds)
+    private void DecideWanderer(Enemy enemy, float seconds)
     {
         float pace = enemy.Pace;
         WalkStep walk = Stay(enemy);
-        if (rangeArea is { } area && !enemy.Stats.Effects.Stunned && enemy.HurtFor <= 0f)
+        bool halted = enemy.Stats.Effects.Stunned || enemy.HurtFor > 0f || enemy.Doing.Is is DoingIs.Flinch or DoingIs.Stagger;
+        if (rangeArea is { } area && !halted)
         {
             if (enemy.PauseLeft > 0f)
             {
@@ -581,11 +661,13 @@ internal sealed class EnemyDirector : IDisposable
                 }
             }
         }
-        StepBody(enemy, walk, seconds, pace * (rangeArea?.MoveScale ?? 1f));
+        enemy.PendingWalk = walk;
+        enemy.PendingPaceScale = pace * (rangeArea?.MoveScale ?? 1f);
+        enemy.HasPendingWalk = true;
     }
 
-    // Advances the enemy's physical capsule with ProposeCharacterStep toward WalkStep.Feet, preserving Pace slow and knockback.
-    private void StepBody(Enemy enemy, in WalkStep walk, float seconds, float paceScale)
+    // Advances the enemy's physical capsule with ProposeCharacterStep toward WalkStep.Feet, preserving Pace slow, Doing.Goes() push and knockback.
+    private void StepBody(Enemy enemy, in WalkStep walk, float seconds, float paceScale, Vector3 push)
     {
         Vector2 movement = Vector2.Zero;
         float heading = enemy.Yaw;
@@ -604,9 +686,12 @@ internal sealed class EnemyDirector : IDisposable
                 movement = new Vector2(0f, MathF.Min(paceScale, across / maxStep));
             }
         }
+        Vector3 externalVelocity = enemy.Stats.Effects.KnockbackVelocity(enemy.Feet);
+        if (push.LengthSquared() > 1e-10f && seconds > 1e-5f)
+            externalVelocity += push / seconds;
         CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(session!, enemy.Centre, enemy.Motion, default,
             ReadOnlyMemory<CharacterObstacle>.Empty, ReadOnlyMemory<CharacterMeshInstance>.Empty, bodies[enemy.Kind.Id],
-            new CharacterControllerCommand(movement, heading, false, false, false, enemy.Stats.Effects.KnockbackVelocity(enemy.Feet), Vector3.Zero,
+            new CharacterControllerCommand(movement, heading, false, false, false, externalVelocity, Vector3.Zero,
                 seconds, ++enemy.Sequence)));
         enemy.Centre = receipt.Transform.Translation;
         enemy.Motion = receipt.Motion;
@@ -646,9 +731,7 @@ internal sealed class EnemyDirector : IDisposable
         fallen.Clear();
         stepSnapshot.Clear();
         crowd.SetPlayer(null);
-        playerTarget[0] = null!;
         view.Clear();
-        resolution?.Clear();
         actors?.Settle();
     }
 

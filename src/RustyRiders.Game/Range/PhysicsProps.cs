@@ -3,17 +3,16 @@ using Rusty.Engine;
 using Rusty.Engine.FirstPerson;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Art;
-using RustyRiders.Game.Combat;
 using RustyRiders.Game.Content;
-using RustyRiders.Game.Mechanics;
+using RustyWorlds.Actors;
 
 namespace RustyRiders.Game.Range;
 
 /// <summary>
 /// Dynamic rigid-body props in the combat test range: backed by an Engine <see cref="DynamicsWorld"/> bound to the
-/// range's static collision, rendered with converted old-game clutter meshes (or fallback cubes), and exposed as
-/// <see cref="IActionActor"/> targets so melee sweeps, hitscans, projectiles and area blasts strike them and apply
-/// world-point impulses through <see cref="IDynamicsService.ApplyPointImpulse"/>.
+/// range's static collision, rendered with converted old-game clutter meshes (or fallback cubes), and registered as
+/// <see cref="Breakable"/> targets with <see cref="CombatStrikes"/> so melee cleaves, shots, bolts and area blasts
+/// apply world-point impulses through <see cref="IDynamicsService.ApplyPointImpulse"/>.
 /// </summary>
 internal sealed class PhysicsProps : IDisposable
 {
@@ -26,10 +25,11 @@ internal sealed class PhysicsProps : IDisposable
     private readonly DynamicsWorld world;
     private readonly List<Appearance> fallbacks = [];
     private readonly List<PhysicsProp> props = [];
+    private readonly Dictionary<ulong, PhysicsProp> byKey = [];
     private readonly DynamicsBody[] bodyHandles;
 
     internal PhysicsProps(IEngineContext engine, SpatialSession session, ConvertedArt art, RangePhysics definition,
-        RangeMessages messages, MechanicsDefinition mechanics)
+        RangeMessages messages)
     {
         this.engine = engine;
         this.definition = definition;
@@ -41,7 +41,6 @@ internal sealed class PhysicsProps : IDisposable
         foreach (PhysicsPropKind kind in definition.Kinds)
             visuals[kind.Id] = BuildVisual(art, kind);
 
-        ActorStatBlock inertStats = new(mechanics.Attributes.ToDictionary(a => a.Id, _ => 1f), [], [], []);
         DynamicsMassPolicy derivedMass = new(DynamicsMassPolicyKind.DeriveFromShapeAndMass, default);
 
         ulong entity = FirstEntity;
@@ -59,15 +58,30 @@ internal sealed class PhysicsProps : IDisposable
                 uint.MaxValue, uint.MaxValue, true, false, true);
             DynamicsBody body = engine.Dynamics.CreateCuboidBody(new DynamicsCreateCuboidBodyRequest(world,
                 new DynamicsCuboidBodyConfig(rest, half, properties)));
-            props.Add(new PhysicsProp(engine, this, entity++, objectId++, visual, body, half, rest, mechanics, inertStats));
+            PhysicsProp prop = new(engine, this, entity++, objectId++, visual, body, half, rest);
+            props.Add(prop);
+            byKey[prop.Entity] = prop;
         }
         bodyHandles = props.Select(p => p.Body).ToArray();
     }
 
     internal int Count => props.Count;
-    internal IReadOnlyList<IActionActor> Targets => props;
+    internal IReadOnlyList<PhysicsProp> All => props;
     internal RangePhysics Tuning => definition;
     internal RangeMessages Messages => messages;
+
+    /// <summary>Appends every prop whose live oriented-cuboid AABB lies within <paramref name="reach"/> of <paramref name="at"/>.</summary>
+    internal void AppendBreakables(Vector3 at, float reach, List<Breakable> into)
+    {
+        for (int i = 0; i < props.Count; i++)
+        {
+            Breakable box = props[i].AsBreakable();
+            if (Vector3.Distance(at, Vector3.Clamp(at, box.Min, box.Max)) <= reach)
+                into.Add(box);
+        }
+    }
+
+    internal PhysicsProp? Find(ulong key) => byKey.GetValueOrDefault(key);
 
     /// <summary>Advances the Engine rigid-body world by admitted world seconds and refreshes every prop's live pose.</summary>
     internal void Step(float seconds)
@@ -105,8 +119,6 @@ internal sealed class PhysicsProps : IDisposable
         if (art.Model(kind.Glb) is { } mesh)
         {
             Quaternion fitRot = HeldFrames.Turn(Authored.Vector(kind.Rotation));
-            // Transform.Scale applies in local mesh space before MeshRotation, so map the desired world box size
-            // into local mesh axes and compute the rotated centring offset from the raw mesh bounds.
             Quaternion invRot = Quaternion.Inverse(fitRot);
             Vector3 localSize = Vector3.Abs(Vector3.Transform(new Vector3(size.X, 0, 0), invRot))
                 + Vector3.Abs(Vector3.Transform(new Vector3(0, size.Y, 0), invRot))
@@ -126,10 +138,10 @@ internal sealed class PhysicsProps : IDisposable
 internal sealed record PropVisual(PhysicsPropKind Kind, Appearance Appearance, Quaternion MeshRotation, Vector3 LocalOffset, Vector3 MeshScale);
 
 /// <summary>
-/// One dynamic rigid-body prop that weapons can strike: exposes a live axis-aligned envelope hitbox around its rotated
+/// One dynamic rigid-body prop that weapons can strike: exposes a live <see cref="Breakable"/> AABB around its rotated
 /// cuboid, absorbs hits without dying, and applies realistic world-point impulses into Engine Dynamics.
 /// </summary>
-internal sealed class PhysicsProp : IActionActor, INamed
+internal sealed class PhysicsProp
 {
     private readonly IEngineContext engine;
     private readonly PhysicsProps owner;
@@ -140,7 +152,7 @@ internal sealed class PhysicsProp : IActionActor, INamed
     private Vector3 linearVelocity;
 
     internal PhysicsProp(IEngineContext engine, PhysicsProps owner, ulong entity, ulong objectId, PropVisual visual,
-        DynamicsBody body, Vector3 half, Transform rest, MechanicsDefinition mechanics, ActorStatBlock stats)
+        DynamicsBody body, Vector3 half, Transform rest)
     {
         this.engine = engine;
         this.owner = owner;
@@ -151,34 +163,25 @@ internal sealed class PhysicsProp : IActionActor, INamed
         this.half = half;
         Rest = rest;
         pose = rest;
-        Stats = new ActorStats(mechanics, stats, null);
     }
 
     internal PhysicsPropKind Kind => visual.Kind;
+    internal string Name => Kind.Name;
     internal DynamicsBody Body { get; }
     internal Transform Rest { get; }
+    internal ulong Entity { get; }
+    internal Vector3 Position => pose.Translation;
     internal float Speed => linearVelocity.Length();
 
-    public string Name => Kind.Name;
-    public ActorStats Stats { get; }
-    public ulong Entity { get; }
-    public Vector3 Position => pose.Translation;
-    public Vector3 Eye => pose.Translation;
-    public bool Alive => true;
-    public IEnumerable<ActiveContribution> Contributions => [];
-    public IEnumerable<string> HitEffects => [];
-    public SpatialEntityCollider Hitbox
+    /// <summary>Live oriented-cuboid AABB envelope for <see cref="Strikes"/> and <see cref="Blasts"/>.</summary>
+    internal Breakable AsBreakable()
     {
-        get
-        {
-            // Oriented cuboid AABB envelope so rotated/tumbled props stay accurately hittable.
-            Matrix4x4 rot = Matrix4x4.CreateFromQuaternion(pose.Rotation);
-            Vector3 ex = new(
-                MathF.Abs(rot.M11) * half.X + MathF.Abs(rot.M21) * half.Y + MathF.Abs(rot.M31) * half.Z,
-                MathF.Abs(rot.M12) * half.X + MathF.Abs(rot.M22) * half.Y + MathF.Abs(rot.M32) * half.Z,
-                MathF.Abs(rot.M13) * half.X + MathF.Abs(rot.M23) * half.Y + MathF.Abs(rot.M33) * half.Z);
-            return new SpatialEntityCollider(Entity, pose.Translation - ex, pose.Translation + ex, CombatGroups.Target, uint.MaxValue, true, false, false);
-        }
+        Matrix4x4 rot = Matrix4x4.CreateFromQuaternion(pose.Rotation);
+        Vector3 ex = new(
+            MathF.Abs(rot.M11) * half.X + MathF.Abs(rot.M21) * half.Y + MathF.Abs(rot.M31) * half.Z,
+            MathF.Abs(rot.M12) * half.X + MathF.Abs(rot.M22) * half.Y + MathF.Abs(rot.M32) * half.Z,
+            MathF.Abs(rot.M13) * half.X + MathF.Abs(rot.M23) * half.Y + MathF.Abs(rot.M33) * half.Z);
+        return new Breakable(Entity, pose.Translation - ex, pose.Translation + ex);
     }
 
     internal void Sync(DynamicsReadout readout)
@@ -194,49 +197,54 @@ internal sealed class PhysicsProp : IActionActor, INamed
         linearVelocity = Vector3.Zero;
     }
 
-    /// <summary>
-    /// Applies a world-point impulse from a landed player attack (melee sweep, firearm shot, bolt or area blast) at the
-    /// exact hit location so off-centre hits spin and topple the prop naturally.
-    /// </summary>
-    internal string ApplyImpact(ActionImpact impact, Vector3 aim)
+    /// <summary>Applies a world-point impulse from a melee cleave, firearm shot or bolt at the contact location.</summary>
+    internal string ApplyStrike(ActionDefinition action, Vector3 attackerOrigin, Vector3 hitPoint, Vector3 strikeDirection)
     {
         RangePhysics tuning = owner.Tuning;
-        float baseImpulse = impact.Action.Delivery.Kind switch
+        float baseImpulse = action.Delivery.Kind switch
         {
             DeliveryKind.Melee => tuning.MeleeImpulse,
             DeliveryKind.Hitscan => tuning.HitscanImpulse,
             DeliveryKind.Projectile => tuning.ProjectileImpulse,
-            DeliveryKind.Area => tuning.AreaImpulse,
             _ => tuning.MeleeImpulse,
         };
-        float rawDamage = impact.Action.Damage.Sum(d => d.Amount);
-        // Scale gently with sqrt(mass) so light vases launch crisply while heavy chests & blocks still kick with weight.
+        float rawDamage = action.Damage.Sum(d => d.Amount);
         float massFactor = MathF.Sqrt(MathF.Max(1f, Kind.Mass) / 8f);
         float magnitude = (baseImpulse + rawDamage * tuning.DamageImpulseScale) * massFactor;
 
-        Vector3 pushDir;
-        if (impact.Action.Delivery.Kind == DeliveryKind.Area)
-        {
-            Vector3 radial = pose.Translation - impact.User.Position;
-            pushDir = radial.LengthSquared() > 1e-4f ? Vector3.Normalize(radial) : aim;
-        }
-        else
-        {
-            Vector3 away = pose.Translation - impact.User.Eye;
-            away = away.LengthSquared() > 1e-4f ? Vector3.Normalize(away) : -Vector3.UnitZ;
-            Vector3 strike = aim.LengthSquared() > 1e-4f ? Vector3.Normalize(aim) : away;
-            // Ensure melee sweeps knock clutter forward & across the arc, never backward into the player's face.
-            pushDir = Vector3.Dot(strike, away) < 0.35f ? Vector3.Normalize(away + strike * 0.45f) : strike;
-        }
-        float lift = impact.Action.Delivery.Kind == DeliveryKind.Hitscan ? tuning.UpwardLift * 0.55f : tuning.UpwardLift;
+        Vector3 away = pose.Translation - attackerOrigin;
+        away = away.LengthSquared() > 1e-4f ? Vector3.Normalize(away) : -Vector3.UnitZ;
+        Vector3 strike = strikeDirection.LengthSquared() > 1e-4f ? Vector3.Normalize(strikeDirection) : away;
+        Vector3 pushDir = Vector3.Dot(strike, away) < 0.35f ? Vector3.Normalize(away + strike * 0.45f) : strike;
+        float lift = action.Delivery.Kind == DeliveryKind.Hitscan ? tuning.UpwardLift * 0.55f : tuning.UpwardLift;
         Vector3 dir = Vector3.Normalize(new Vector3(pushDir.X, MathF.Max(pushDir.Y, 0) + lift, pushDir.Z));
 
-        // Clamp the impact lever arm to the prop's local half-extents so spin feels punchy and never explodes.
-        Vector3 localHit = Vector3.Transform(impact.End - pose.Translation, Quaternion.Inverse(pose.Rotation));
+        ApplyPointImpulse(hitPoint, dir * magnitude);
+        return Template.Fill(owner.Messages.StruckProp, ("prop", Name));
+    }
+
+    /// <summary>Applies a radial impulse from a <see cref="Blasts"/> area detonation scaled by <paramref name="share"/>.</summary>
+    internal string ApplyBlast(ActionDefinition action, Vector3 blastCenter, float share)
+    {
+        RangePhysics tuning = owner.Tuning;
+        float rawDamage = action.Damage.Sum(d => d.Amount);
+        float massFactor = MathF.Sqrt(MathF.Max(1f, Kind.Mass) / 8f);
+        float magnitude = (tuning.AreaImpulse + rawDamage * tuning.DamageImpulseScale) * massFactor * Math.Clamp(share, 0.1f, 1f);
+
+        Vector3 radial = pose.Translation - blastCenter;
+        Vector3 pushDir = radial.LengthSquared() > 1e-4f ? Vector3.Normalize(radial) : Vector3.UnitY;
+        Vector3 dir = Vector3.Normalize(new Vector3(pushDir.X, MathF.Max(pushDir.Y, 0) + tuning.UpwardLift, pushDir.Z));
+
+        ApplyPointImpulse(Vector3.Clamp(blastCenter, AsBreakable().Min, AsBreakable().Max), dir * magnitude);
+        return Template.Fill(owner.Messages.StruckProp, ("prop", Name));
+    }
+
+    private void ApplyPointImpulse(Vector3 hitPoint, Vector3 impulse)
+    {
+        Vector3 localHit = Vector3.Transform(hitPoint - pose.Translation, Quaternion.Inverse(pose.Rotation));
         localHit = Vector3.Clamp(localHit, -half, half);
         Vector3 worldPoint = pose.Translation + Vector3.Transform(localHit, pose.Rotation);
-        engine.Dynamics.ApplyPointImpulse(new DynamicsPointImpulseRequest(Body, Point: worldPoint, Impulse: dir * magnitude));
-        return Template.Fill(owner.Messages.StruckProp, ("prop", Name));
+        engine.Dynamics.ApplyPointImpulse(new DynamicsPointImpulseRequest(Body, Point: worldPoint, Impulse: impulse));
     }
 
     internal AppearanceFact Fact()

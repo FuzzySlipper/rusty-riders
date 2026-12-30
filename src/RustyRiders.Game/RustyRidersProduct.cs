@@ -54,7 +54,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         scenes = new Scenes(engine, jobs, LevelRules.Load(engine));
         WalkerTuning walking = WalkerTuning.Load(engine);
         walker = new Walker(engine, walking, HeadBobFile.Load(engine), scenes.Current);
-        play = new Play(engine, walker, walking.Radius);
+        play = new Play(engine, walker);
         run = new Expedition(engine, scenes, play, walker);
         timeTuning = TimeTuning.Load(engine);
         playTime = new PlayTime { Waits = scenes.CombatActive && !walker.Flying };
@@ -242,7 +242,11 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             if (!fell) input.Stepped(delta);
             playTime.Passed(delta);
         }
-        if (stepped == 0) input.Stepped(0);
+        if (stepped == 0)
+        {
+            input.Stepped(0);
+            play.Combat.LooksAbout();
+        }
 
         if (!building && (fell || play.Defeated)) Defeated(); // a hit can land while the world holds, as well as in a step
         play.Settle();
@@ -347,6 +351,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         playTime.Takes("stance", () => walker.OnFoot.AboutTo, canAct: true);
         playTime.Takes("airborne", () => walker.Airborne || walker.JumpPending, canAct: true);
         playTime.Takes(RidersActions.CombatTakes, () => play.Combat.Busy);
+        playTime.Takes("guard", () => play.Combat.GuardWantsTime);
         playTime.Takes(RidersActions.UsingTakes, () => play.Using);
         playTime.Changes("movement-pace", MovementPace);
     }

@@ -21,8 +21,8 @@ namespace RustyRiders.Game.Input;
 /// </summary>
 internal sealed class RidersActions : IDisposable
 {
-    /// <summary>PlayTime line name for weapon actions (swings, shots, casts, reloads).</summary>
-    internal const string CombatTakes = "combat";
+    /// <summary>PlayTime line name for weapon, spell and reload actions (backed by <c>playerDoing.IsActing</c>).</summary>
+    internal const string CombatTakes = "action";
 
     /// <summary>PlayTime line name for timed non-weapon uses (opening caches, consuming items).</summary>
     internal const string UsingTakes = "using";

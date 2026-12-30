@@ -45,12 +45,42 @@
         "initial": {}
       },
       "action": "ripper-claw",
-      "attackRange": 1.6,
+      "attackRange": 2.3,
       "keepAway": 0,
       "speed": 6.5,
       "sight": 30,
       "fieldOfViewDegrees": 140,
-      "hearing": 8
+      "hearing": 8,
+      "lunge": {
+        "back": 0.35,
+        "holds": 0.32,
+        "strike": 0.12,
+        "recovery": 0.45,
+        "handFrom": [ 0.48, 1.25, -0.05 ],
+        "handTo": [ 0.04, 1.20, 0.45 ],
+        "bladeRight": 115,
+        "bladeUp": 8,
+        "drawn": 1.25,
+        "climax": 1.95,
+        "from": "Right",
+        "leads": 16,
+        "outAt": 0.6,
+        "growsFrom": 0.35,
+        "comesTo": 1.65,
+        "comesAtMost": 1.0,
+        "comesAtSpeed": 8.5,
+        "turnsInWarning": 140,
+        "turnsUntil": 0.65,
+        "turnsBetween": 260,
+        "turnsSmooth": 0.14
+      },
+      "reels": {
+        "weight": 0.85,
+        "flinchStops": true,
+        "flinches": 0.35,
+        "staggers": 0.9,
+        "pushed": 0.15
+      }
     },
     {
       "id": "gunner",
@@ -104,7 +134,14 @@
       "speed": 3.5,
       "sight": 40,
       "fieldOfViewDegrees": 120,
-      "hearing": 10
+      "hearing": 10,
+      "reels": {
+        "weight": 0.9,
+        "flinchStops": true,
+        "flinches": 0.35,
+        "staggers": 0.9,
+        "pushed": 0.15
+      }
     },
     {
       "id": "brute",
@@ -153,12 +190,44 @@
         "initial": {}
       },
       "action": "brute-slam",
-      "attackRange": 2.3,
+      "attackRange": 2.6,
       "keepAway": 0,
       "speed": 2.8,
       "sight": 25,
       "fieldOfViewDegrees": 120,
-      "hearing": 6
+      "hearing": 6,
+      "lunge": {
+        "back": 0.55,
+        "holds": 0.45,
+        "strike": 0.15,
+        "recovery": 0.9,
+        "handFrom": [ 0.35, 2.35, 0.15 ],
+        "handTo": [ 0.05, 1.15, 0.85 ],
+        "bladeRight": 0,
+        "bladeUp": 65,
+        "endsUp": -35,
+        "drawn": 1.8,
+        "climax": 2.6,
+        "from": "Ahead",
+        "toSide": 0.5,
+        "outAt": 1.0,
+        "growsFrom": 0.35,
+        "comesTo": 2.1,
+        "comesAtMost": 1.1,
+        "comesAtSpeed": 6.5,
+        "turnsInWarning": 75,
+        "turnsUntil": 0.6,
+        "turnsBetween": 140,
+        "turnsSmooth": 0.22
+      },
+      "reels": {
+        "weight": 2.2,
+        "standsFrom": 3.0,
+        "flinchStops": false,
+        "flinches": 0.3,
+        "staggers": 1.0,
+        "pushed": 0.18
+      }
     }
   ]
 }

@@ -299,12 +299,7 @@ internal sealed class HeldMotionDebugCommands(PlayerCombat combat, Action publis
         float? commit = current is { Timing: var t } ? (elapsed - t.Windup * scale) / (t.Commit * scale) : null;
         (float right, float up) = Bearing(tip);
         string at = commit is { } c ? FormattableString.Invariant($"{c:0.####}") : "null";
-        string arc = "null";
-        if (current?.Delivery.Hit?.Arc is { } a && commit is >= 0 and <= 1)
-        {
-            (float r, float u) = Bearing(Vector3.Transform(-Vector3.UnitZ, a.Along(-Vector3.UnitZ, commit.Value)));
-            arc = FormattableString.Invariant($"{{\"right\": {r:0.##}, \"up\": {u:0.##}}}");
-        }
+        const string arc = "null";
         return DebugCommandResult.Success(FormattableString.Invariant(
             $"{{\"action\": \"{current?.Id}\", \"commit\": {at}, \"right\": {right:0.##}, \"up\": {up:0.##}, \"arc\": {arc}, \"grip\": [{grip.X:0.###}, {grip.Y:0.###}, {grip.Z:0.###}], \"tip\": [{tip.X:0.###}, {tip.Y:0.###}, {tip.Z:0.###}], \"look\": [{turn.X:0.####}, {turn.Y:0.####}, {turn.Z:0.####}, {turn.W:0.####}]}}"));
     }

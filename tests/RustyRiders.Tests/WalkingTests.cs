@@ -107,9 +107,10 @@ public sealed class WalkingTests
             (Vector3 doorCentre, Vector3 intoRoom, Vector3[] spawnSpots, Vector3 targetFeet) = FindDoorwayBottleneck(engine, level);
 
             // Clear initial residents so our wave of 6 melee chasers (4 rippers + 2 brutes) is tested cleanly.
+            product.Walker.Place(targetFeet, yawDegrees: 0f, onFloor: true);
+            ulong targetId = product.Play.Actors!.Player.Value;
             foreach (Enemy existing in enemies.Roster) Kill(existing);
-            TargetActor target = new(CombatGroups.PlayerEntity, targetFeet, radius: 0.3f, height: 1.8f, product.Play.Mechanics);
-            enemies.Step(Dt, target);
+            enemies.Step(Dt);
             Assert.Equal(0, enemies.AliveCount);
 
             string[] waveKinds = ["ripper", "ripper", "ripper", "ripper", "brute", "brute"];
@@ -134,8 +135,8 @@ public sealed class WalkingTests
             // and settles into MeleeCircle slots/waiters while checking per-step body-size separation during passage.
             for (int step = 0; step < 840; step++)
             {
-                target.RestoreHealth();
-                enemies.Step(Dt, target);
+                RestorePlayer(product);
+                enemies.Step(Dt);
 
                 for (int i = 0; i < wave.Count; i++)
                 {
@@ -201,15 +202,15 @@ public sealed class WalkingTests
 
             // Verify MeleeCircle distributed attackers across slots and placed remaining chasers on the waiting ring.
             MeleeCircle circle = enemies.MeleeCircle!;
-            int holders = circle.HoldersOf(target.Entity).Count;
-            int waiters = circle.WaitingFor(target.Entity).Count;
+            int holders = circle.HoldersOf(targetId).Count;
+            int waiters = circle.WaitingFor(targetId).Count;
             Assert.InRange(holders, 2, 4);
             Assert.True(waiters >= wave.Count - holders,
                 $"Expected all non-holding chasers on the waiting ring (holders={holders}, waiters={waiters}, wave={wave.Count}): {string.Join(" | ", enemies.Describe(targetFeet))}");
 
             // Verify slot holders occupy distinct bearings around the target (not stacked on one spot).
             List<float> angles = [];
-            foreach (ulong holderId in circle.HoldersOf(target.Entity))
+            foreach (ulong holderId in circle.HoldersOf(targetId))
             {
                 Enemy holder = wave.First(e => e.Entity == holderId);
                 Vector3 off = (holder.Feet - targetFeet) with { Y = 0f };
@@ -247,15 +248,14 @@ public sealed class WalkingTests
             enemies.SetChase(999f);
 
             // Clear residents.
-            TargetActor dummy = new(CombatGroups.PlayerEntity, level.Points.Arrival, 0.3f, 1.8f, product.Play.Mechanics);
             foreach (Enemy existing in enemies.Roster) Kill(existing);
-            enemies.Step(Dt, dummy);
+            enemies.Step(Dt);
 
             // Find an open sightline corridor/room span of at least 12 m on the real generated level.
             (Vector3 playerFeet, Vector3 closeGunnerFeet, Vector3 midGunnerFeet) = FindOpenLine(engine, level);
 
             // 1) Gunner close in (< KeepAway = 9 m) with clear LOS retreats away from player.
-            TargetActor target = new(CombatGroups.PlayerEntity, playerFeet, 0.3f, 1.8f, product.Play.Mechanics);
+            product.Walker.Place(playerFeet, yawDegrees: 0f, onFloor: true);
             Enemy gunner = enemies.SpawnAt("gunner", closeGunnerFeet, EnemyRole.Resident,
                 yaw: Facing.Yaw(playerFeet - closeGunnerFeet));
             float startDistance = PlanarDistance(gunner.Feet, playerFeet);
@@ -264,8 +264,8 @@ public sealed class WalkingTests
             bool sawRetreat = false;
             for (int step = 0; step < 300; step++)
             {
-                target.RestoreHealth();
-                enemies.Step(Dt, target);
+                RestorePlayer(product);
+                enemies.Step(Dt);
                 if (gunner.Pursuit.State == PursuitState.Retreat) sawRetreat = true;
             }
             float afterRetreat = PlanarDistance(gunner.Feet, playerFeet);
@@ -275,7 +275,7 @@ public sealed class WalkingTests
 
             // 2) Gunner already in preferred firing band [KeepAway, AttackRange] with clear LOS holds distance.
             Kill(gunner);
-            enemies.Step(Dt, target);
+            enemies.Step(Dt);
 
             Enemy holder = enemies.SpawnAt("gunner", midGunnerFeet, EnemyRole.Resident,
                 yaw: Facing.Yaw(playerFeet - midGunnerFeet));
@@ -283,8 +283,8 @@ public sealed class WalkingTests
             Assert.InRange(holdStart, holder.Kind.KeepAway, holder.Kind.AttackRange);
             for (int step = 0; step < 120; step++)
             {
-                target.RestoreHealth();
-                enemies.Step(Dt, target);
+                RestorePlayer(product);
+                enemies.Step(Dt);
             }
             float holdEnd = PlanarDistance(holder.Feet, playerFeet);
             Assert.InRange(holdEnd, holder.Kind.KeepAway - 0.5f, holder.Kind.AttackRange + 0.5f);
@@ -297,12 +297,12 @@ public sealed class WalkingTests
                 .Select(r => r.Feet)
                 .OrderByDescending(r => PlanarDistance(r, holder.Feet))
                 .First();
-            TargetActor vanished = new(CombatGroups.PlayerEntity, hiddenTarget, 0.3f, 1.8f, product.Play.Mechanics);
+            product.Walker.Place(hiddenTarget, yawDegrees: 0f, onFloor: true);
             // Step until attack recovery ends so resident is free to search.
             bool sawSearch = false;
             for (int step = 0; step < 180; step++)
             {
-                enemies.Step(Dt, vanished);
+                enemies.Step(Dt);
                 if (holder.Pursuit.State == PursuitState.Search)
                 {
                     sawSearch = true;
@@ -329,19 +329,18 @@ public sealed class WalkingTests
             enemies.SetChase(999f);
 
             // Clear residents.
-            TargetActor cleanup = new(CombatGroups.PlayerEntity, level.Points.Arrival, 0.3f, 1.8f, product.Play.Mechanics);
             foreach (Enemy existing in enemies.Roster) Kill(existing);
-            enemies.Step(Dt, cleanup);
+            enemies.Step(Dt);
 
             Vector3 start = level.Navigation.Nearest(level.Points.Arrival) ?? level.Points.Arrival;
             Enemy chaser = enemies.SpawnAt("ripper", start, EnemyRole.Chaser);
 
             // Target stands completely off the level's WalkGrid, unreachable from any walkable cell.
             Vector3 unreachable = new(500f, 0f, 500f);
-            TargetActor target = new(CombatGroups.PlayerEntity, unreachable, 0.3f, 1.8f, product.Play.Mechanics);
+            product.Walker.Place(unreachable, yawDegrees: 0f, onFloor: true);
 
             for (int step = 0; step < 90; step++)
-                enemies.Step(Dt, target);
+                enemies.Step(Dt);
 
             Assert.Equal(PursuitState.Blocked, chaser.Pursuit.State);
             Assert.Equal(WalkKind.Stay, chaser.WalkKind);
@@ -367,11 +366,12 @@ public sealed class WalkingTests
             enemies.SetChase(999f);
 
             Vector3 targetFeet = FindOpenSpot(level, minClearance: 3.0f) ?? level.Points.Arrival;
-            TargetActor target = new(CombatGroups.PlayerEntity, targetFeet, 0.3f, 1.8f, product.Play.Mechanics);
+            product.Walker.Place(targetFeet, yawDegrees: 0f, onFloor: true);
+            ulong targetId = product.Play.Actors!.Player.Value;
 
             // Clear residents.
             foreach (Enemy existing in enemies.Roster) Kill(existing);
-            enemies.Step(Dt, target);
+            enemies.Step(Dt);
 
             // Spawn 6 rippers around the target so 4 hold slots and 2 wait on the outer ring.
             List<Enemy> pack = [];
@@ -385,13 +385,13 @@ public sealed class WalkingTests
 
             for (int step = 0; step < 120; step++)
             {
-                target.RestoreHealth();
-                enemies.Step(Dt, target);
+                RestorePlayer(product);
+                enemies.Step(Dt);
             }
 
             MeleeCircle circle = enemies.MeleeCircle!;
-            ulong[] holdersBefore = [.. circle.HoldersOf(target.Entity)];
-            ulong[] waitersBefore = [.. circle.WaitingFor(target.Entity)];
+            ulong[] holdersBefore = [.. circle.HoldersOf(targetId)];
+            ulong[] waitersBefore = [.. circle.WaitingFor(targetId)];
             Assert.True(holdersBefore.Length >= 2, $"Expected multiple slot holders, got {holdersBefore.Length}.");
             Assert.NotEmpty(waitersBefore);
 
@@ -402,15 +402,15 @@ public sealed class WalkingTests
 
             for (int step = 0; step < 15; step++)
             {
-                target.RestoreHealth();
-                enemies.Step(Dt, target);
+                RestorePlayer(product);
+                enemies.Step(Dt);
             }
 
-            Assert.DoesNotContain(killedId, circle.HoldersOf(target.Entity));
-            Assert.DoesNotContain(killedId, circle.WaitingFor(target.Entity));
+            Assert.DoesNotContain(killedId, circle.HoldersOf(targetId));
+            Assert.DoesNotContain(killedId, circle.WaitingFor(targetId));
             Assert.DoesNotContain(enemies.Roster, e => e.Entity == killedId);
             Assert.Contains(enemies.TakeFallen(), e => e.Entity == killedId);
-            Assert.True(waitersBefore.Any(id => circle.Holds(id, target.Entity)),
+            Assert.True(waitersBefore.Any(id => circle.Holds(id, targetId)),
                 "Expected a waiting enemy to claim the slot freed by the fallen holder.");
 
             // Direct zero-allocation check on the RustyWorlds.Walking stack over the real level's WalkGrid:
@@ -419,7 +419,7 @@ public sealed class WalkingTests
             ulong[] grids = [grid.Id];
             Enemy[] snap = [.. enemies.Roster];
             EnemyCrowd crowd = new(() => snap);
-            crowd.SetPlayer(new Walker(target.Entity, targetFeet, 0f, new BodySize(0.3f, 1.8f)));
+            crowd.SetPlayer(new Walker(targetId, targetFeet, 0f, new BodySize(0.3f, 1.8f)));
             Wayfinder ways = new(ground, new WalkRules
             {
                 KeepApart = new BodiesApart(crowd, new BodiesApartTuning(Gap: 0.15f)),
@@ -440,7 +440,7 @@ public sealed class WalkingTests
                 for (int i = 0; i < live.Length; i++)
                 {
                     Enemy e = live[i];
-                    Quarry q = new(target.Entity, targetFeet, 0.3f, true, true, PlanarDistance(e.Feet, targetFeet));
+                    Quarry q = new(targetId, targetFeet, 0.3f, true, true, PlanarDistance(e.Feet, targetFeet));
                     benchPursuit.Step(EnemyCrowd.Of(e), ref memories[i], q, order,
                         new Gait(e.Kind.Speed * Dt, Dt, grids, level.Navigation.QueryVisitedCells, benchStep));
                 }
@@ -487,14 +487,14 @@ public sealed class WalkingTests
             MechanicsDefinition mechanics = product.Play.Mechanics;
 
             (Vector3 targetFeet, _, Vector3 farStart) = FindOpenLine(engine, level);
-            TargetActor target = new(CombatGroups.PlayerEntity, targetFeet, 0.3f, 1.8f, mechanics);
+            product.Walker.Place(targetFeet, yawDegrees: 0f, onFloor: true);
 
             float Travel(bool chilled, bool stunned, bool knockedBack)
             {
                 enemies.Enter(level, runDepth: 0, seed: 13);
                 enemies.SetChase(999f);
                 foreach (Enemy existing in enemies.Roster) Kill(existing);
-                enemies.Step(Dt, target);
+                enemies.Step(Dt);
 
                 Enemy runner = enemies.SpawnAt("ripper", farStart, EnemyRole.Chaser);
                 Vector3 origin = runner.Feet;
@@ -502,7 +502,7 @@ public sealed class WalkingTests
                 if (stunned) runner.Stats.Effects.Apply(mechanics.Effect("stunned")!, "test.stun");
                 if (knockedBack) runner.Stats.Effects.Apply(mechanics.Effect("knocked-back")!, "test.kb", targetFeet);
 
-                for (int step = 0; step < 30; step++) enemies.Step(Dt, target);
+                for (int step = 0; step < 30; step++) enemies.Step(Dt);
                 return PlanarDistance(runner.Feet, origin);
             }
 
@@ -522,8 +522,7 @@ public sealed class WalkingTests
             product.Play.Enter(product.Scenes.Current, "", seed: 17, depth: 0, rewardMultiplier: 1f);
             Assert.True(enemies.AliveCount >= 4);
             Vector3[] before = [.. enemies.Roster.Select(e => e.Feet)];
-            TargetActor rangePlayer = new(CombatGroups.PlayerEntity, product.Scenes.Current.SpawnFeet, 0.3f, 1.8f, mechanics);
-            for (int step = 0; step < 240; step++) enemies.Step(Dt, rangePlayer);
+            for (int step = 0; step < 240; step++) enemies.Step(Dt);
 
             Assert.True(enemies.Roster.Zip(before).Any(pair => PlanarDistance(pair.First.Feet, pair.Second) > 0.5f),
                 "Expected range wanderers to stroll across the range.");
@@ -680,7 +679,7 @@ public sealed class WalkingTests
     // and mid-range gunner (~11 m, inside [KeepAway=9, AttackRange=22]).
     private static (Vector3 Player, Vector3 CloseGunner, Vector3 MidGunner) FindOpenLine(IEngineContext engine, LevelScene level)
     {
-        ActionResolution sight = new(engine, level.Session, MechanicsDefinition.Load(engine));
+        Barriers barriers = new(engine.Spatial, level.Session);
         List<Vector3> origins =
         [
             level.Points.Arrival,
@@ -706,7 +705,7 @@ public sealed class WalkingTests
                     || PlanarDistance(retreatRoom, start + dir * 7.5f) > 0.75f) continue;
                 if (level.Navigation.Nearest(start + dir * 11f) is not Vector3 mid
                     || PlanarDistance(mid, start + dir * 11f) > 0.75f) continue;
-                if (sight.Clear(start + Vector3.UnitY * 1.5f, mid + Vector3.UnitY * 1.5f)
+                if (!barriers.Stops(Reaching.Look, start + Vector3.UnitY * 1.5f, mid + Vector3.UnitY * 1.5f)
                     && level.Navigation.Route(start, mid).Outcome == NavigationPathOutcome.Reached)
                     return (start, close, mid);
             }
@@ -720,23 +719,9 @@ public sealed class WalkingTests
         if (health.ValueInt > 0) health.Spend(health.ValueInt);
     }
 
-    // Controllable target actor for headless enemy walking tests (keeps health topped up so combat doesn't interrupt movement).
-    private sealed class TargetActor(ulong entity, Vector3 feet, float radius, float height, MechanicsDefinition mechanics) : IActionActor
+    private static void RestorePlayer(RustyRidersProduct product)
     {
-        public ActorStats Stats { get; } = new(mechanics, new ActorStatBlock(
-            mechanics.Attributes.ToDictionary(a => a.Id, _ => 10f),
-            new Dictionary<string, float>(),
-            new Dictionary<string, float>(),
-            new Dictionary<string, float>()), null);
-        public ulong Entity { get; } = entity;
-        public Vector3 Eye => feet + Vector3.UnitY * (height - 0.15f);
-        public Vector3 Position => feet + Vector3.UnitY * (height * 0.5f);
-        public SpatialEntityCollider Hitbox => new(Entity, feet - new Vector3(radius, 0f, radius),
-            feet + new Vector3(radius, height, radius), CombatGroups.Player, uint.MaxValue, true, false, false);
-        public bool Alive => true;
-        public IEnumerable<ActiveContribution> Contributions => [];
-        public IEnumerable<string> HitEffects => [];
-
-        internal void RestoreHealth() => Stats.Track(ActorStats.HealthTrack).Restore(1000);
+        var health = product.Play.Vitals.Health;
+        if (health.Current < health.MaximumValue) health.SetCurrent(health.MaximumValue, clamp: true);
     }
 }

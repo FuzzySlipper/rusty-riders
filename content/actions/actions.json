@@ -7,11 +7,10 @@
         "kind": "Melee",
         "range": 2.2,
         "width": 0.5,
-        "hit": {
-          "kind": "Sweep",
-          "arc": { "from": 40, "to": -60, "tilt": 20 },
-          "limit": 3
-        }
+        "most": 3,
+        "halfArcDegrees": 45,
+        "way": [ -0.85, 0, 0.5 ],
+        "push": 0.45
       },
       "cost": {
         "tracks": {}
@@ -41,7 +40,12 @@
       "delivery": {
         "kind": "Melee",
         "range": 2.4,
-        "width": 1.0
+        "width": 1.0,
+        "most": 1,
+        "halfArcDegrees": 24,
+        "way": [ 0, -0.2, 1.0 ],
+        "push": 1.4,
+        "heavy": true
       },
       "cost": {
         "tracks": {}
@@ -73,7 +77,8 @@
       "name": "Shoot",
       "delivery": {
         "kind": "Hitscan",
-        "range": 60
+        "range": 60,
+        "push": 0.25
       },
       "cost": {
         "tracks": {},
@@ -105,7 +110,13 @@
       "id": "flintlock-reload",
       "name": "Reload",
       "delivery": {
-        "kind": "Self"
+        "kind": "Self",
+        "cast": {
+          "to": "Oneself",
+          "harms": false,
+          "flinchBreaks": true,
+          "slows": false
+        }
       },
       "cost": {
         "tracks": {}
@@ -134,7 +145,14 @@
         "kind": "Projectile",
         "range": 40,
         "width": 0.3,
-        "speed": 18
+        "speed": 18,
+        "push": 0.3,
+        "cast": {
+          "to": "Line",
+          "harms": true,
+          "flinchBreaks": true,
+          "slows": false
+        }
       },
       "cost": {
         "tracks": {
@@ -168,7 +186,17 @@
       "delivery": {
         "kind": "Area",
         "range": 0,
-        "radius": 5
+        "radius": 5,
+        "push": 0.85,
+        "flat": false,
+        "cast": {
+          "to": "Around",
+          "harms": true,
+          "flinchBreaks": true,
+          "slows": false,
+          "bursts": true,
+          "staggersFrom": 0.65
+        }
       },
       "cost": {
         "tracks": {
@@ -202,7 +230,9 @@
       "delivery": {
         "kind": "Melee",
         "range": 1.8,
-        "width": 0.6
+        "width": 0.6,
+        "way": [ -0.7, 0, 0.7 ],
+        "push": 0.35
       },
       "cost": {
         "tracks": {}
@@ -232,7 +262,9 @@
         "kind": "Projectile",
         "range": 35,
         "width": 0.3,
-        "speed": 11
+        "speed": 11,
+        "push": 0.2,
+        "settles": 0.25
       },
       "cost": {
         "tracks": {}
@@ -261,7 +293,10 @@
       "delivery": {
         "kind": "Melee",
         "range": 2.6,
-        "width": 1.2
+        "width": 1.2,
+        "way": [ 0, -0.2, 1.0 ],
+        "push": 1.3,
+        "heavy": true
       },
       "cost": {
         "tracks": {}
@@ -291,7 +326,9 @@
       "name": "Blast",
       "delivery": {
         "kind": "Hitscan",
-        "range": 25
+        "range": 25,
+        "push": 1.1,
+        "heavy": true
       },
       "cost": {
         "tracks": {},
@@ -321,7 +358,13 @@
       "id": "coach-gun-reload",
       "name": "Reload",
       "delivery": {
-        "kind": "Self"
+        "kind": "Self",
+        "cast": {
+          "to": "Oneself",
+          "harms": false,
+          "flinchBreaks": true,
+          "slows": false
+        }
       },
       "cost": {
         "tracks": {}

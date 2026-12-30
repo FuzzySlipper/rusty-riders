@@ -47,7 +47,7 @@ internal sealed class RangeScene : IWalkScene
             buttons.Add(new RangeButton(btn, Primitive(btn.Color)));
 
         AdmitCourtyardCollision(definition.Arena);
-        Props = new PhysicsProps(engine, Session, art, definition.Physics, definition.Messages, mechanics);
+        Props = new PhysicsProps(engine, Session, art, definition.Physics, definition.Messages);
         engine.CameraView.SetBackgroundColor(new SetBackgroundColorRequest(Authored.Color(definition.Arena.BackgroundColor)));
     }
 

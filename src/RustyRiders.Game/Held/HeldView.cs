@@ -46,7 +46,7 @@ internal sealed class HeldView : IDisposable
     // Whether the arms are in the published snapshot, so their clip pose can be sampled (a scene change clears it).
     private bool armsPublished = true;
     // The off hand holds no weapon of its own, so it never acts (it holds a two-handed weapon's off grip, or nothing).
-    private readonly ActionUser idle = new();
+    private static readonly DoingView Idle = DoingView.Idle;
     // Where the main hand holds its look this update while the arms are clip-led (it rides the hand), or null.
     private (Vector3 Grip, Quaternion Look)? ridden;
     // The main hand's action and its world seconds when the hand was last ridden (what the blade bake reads it against).
@@ -111,8 +111,8 @@ internal sealed class HeldView : IDisposable
     /// holds; an action's motion plays over them as the Engine tween.
     /// </summary>
     /// <param name="twoHanded">The main hand's look is held in both hands: the off hand holds the main look's off grip.</param>
-    /// <param name="user">The weapon's actions, which lead clip-led arms. The off hand holds no look of its own.</param>
-    internal IEnumerable<AppearanceFact> Facts(string mainLook, bool twoHanded, bool visible, ActionUser user)
+    /// <param name="user">The weapon's authoritative <see cref="DoingView"/>, which leads clip-led arms. The off hand holds no look of its own.</param>
+    internal IEnumerable<AppearanceFact> Facts(string mainLook, bool twoHanded, bool visible, DoingView user)
     {
         // The motion viewer shows a look with an off grip in both hands when it shows it in the main hand.
         // Each hand shows what it holds once a swap has drawn it (see Swaps); the viewer shows its look at once.
@@ -161,7 +161,7 @@ internal sealed class HeldView : IDisposable
     // Clip-led arms (Engine FirstPersonArms.Lead): the main hand's action clip, or its look's idle loop, where the drawing
     // rig has clips for the look's motion; then where the look rides the hand. The arms are carried to the rig's clip
     // framing, and by the hand's sway, recoil/impact punches and weapon-swap dip while clip-led.
-    private void Lead(ActionUser user)
+    private void Lead(DoingView user)
     {
         ArmClipFrame? frame = lead.Frame(MainClips(), user);
         leftLed = MainClips() is { } clips && user.Current is { } action && clips.MovesLeft(action.Id);
@@ -192,14 +192,14 @@ internal sealed class HeldView : IDisposable
     /// already), settles a hand back to rest when its action is cut short or its look changes, starts the punches felt,
     /// and reaches the arms.
     /// </summary>
-    internal void Animate(ActionUser main)
+    internal void Animate(DoingView main)
     {
         armsPublished = true;
-        ActionUser[] users = [main, idle];
+        DoingView[] users = [main, Idle];
         for (int h = 0; h < hands.Length; h++)
         {
             HeldHand hand = hands[h];
-            ActionUser user = users[h];
+            DoingView user = users[h];
             if (hand.Tween is { } playing)
             {
                 // Only an action's own motion is cut short (a settle and the viewer's playback start no action: 0).

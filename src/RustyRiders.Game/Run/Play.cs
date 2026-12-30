@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Text.Json;
 using Rusty.Engine;
 using Rusty.Engine.Input;
+using RustyRiders.Game.Actions;
 using RustyRiders.Game.Actors;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Content;
@@ -17,9 +18,9 @@ using RustyWorlds.Playing;
 namespace RustyRiders.Game.Run;
 
 /// <summary>
-/// Playing in a level: the player's vitals, inventory and combat, the level's enemies and pickups, and the domain
-/// actions that operate on them. Composes those owners for each world step and each update; the run decides which
-/// level, at what depth and reward, and what a fall costs.
+/// Playing in a level: the player's vitals, inventory and combat, the level's enemies and pickups, the shared per-scene
+/// <see cref="CombatStrikes"/> pipeline, and the domain actions that operate on them. Composes those owners for each
+/// world step and each update; the run decides which level, at what depth and reward, and what a fall costs.
 /// </summary>
 internal sealed class Play : IDisposable
 {
@@ -29,10 +30,11 @@ internal sealed class Play : IDisposable
     private readonly Walker walker;
     private readonly MechanicsDefinition mechanics;
     private LevelRoster? actors;
+    private CombatStrikes? strikes;
     private RangeScene? range;
     private float useRemaining;
 
-    internal Play(IEngineContext engine, Walker walker, float bodyRadius)
+    internal Play(IEngineContext engine, Walker walker)
     {
         this.engine = engine;
         this.walker = walker;
@@ -41,7 +43,7 @@ internal sealed class Play : IDisposable
         CombatDefinition combat = CombatDefinition.Load(engine, mechanics);
         Items = combat.Items;
         Inventory = new Inventory(combat.Items, combat.Kit, Vitals.Stats);
-        Combat = new PlayerCombat(engine, combat, mechanics, Vitals, walker, bodyRadius, Inventory);
+        Combat = new PlayerCombat(engine, combat, mechanics, Vitals, walker, Inventory);
         Loot = LootTables.Load(engine, combat.Items);
         PickupTuning pickupTuning = Authored.Read(engine, PickupTuning.Path, PickupJson.Default.PickupTuning);
         pickupTuning.Validate();
@@ -59,6 +61,7 @@ internal sealed class Play : IDisposable
     internal LootTables Loot { get; }
     internal ItemCatalog Items { get; }
     internal LevelRoster? Actors => actors;
+    internal CombatStrikes? Strikes => strikes;
     internal bool Defeated => actors?.PlayerDefeated == true || Vitals.Defeated;
     internal MechanicsDefinition Mechanics => mechanics;
     internal MechanicsMessages MechanicsText => mechanics.Text;
@@ -72,7 +75,7 @@ internal sealed class Play : IDisposable
     /// <summary>Records the latest refusal (or clears it on an accepted action).</summary>
     internal void RecordRefusal(Refusal? refusal) => LastRefusal = refusal;
 
-    /// <summary>Takes up a scene: disposes the previous per-level roster, builds a fresh one, and populates level, range or gallery.</summary>
+    /// <summary>Takes up a scene: disposes the previous per-level roster, builds a fresh one with one <see cref="CombatStrikes"/>, and populates level, range or gallery.</summary>
     internal void Enter(IWalkScene scene, string tileset, int seed, int depth, float rewardMultiplier)
     {
         useRemaining = 0f;
@@ -87,20 +90,30 @@ internal sealed class Play : IDisposable
         };
         actors = new LevelRoster(place, engine.Spatial, scene.Session, Vitals,
             scene.SpawnFeet, scene.SpawnYawDegrees * MathF.PI / 180f, walker.BodySize);
+        strikes = new CombatStrikes(
+            actors,
+            Combat.Actions,
+            mechanics,
+            Enemies.Catalog.Chase.EffectivePressure.ToPressureValues(),
+            () => walker.EyePosition,
+            () => walker.Motion.ControlledVelocity,
+            (enemy, lungeStep, dt) => Enemies.MoveLungeStep(enemy, in lungeStep, dt));
+
         walker.BindActors(actors);
-        Combat.Enter(actors);
+        Combat.Enter(actors, strikes);
 
         if (scene is LevelScene level)
         {
             range = null;
-            Enemies.Attach(actors);
+            Enemies.Attach(actors, strikes);
             Enemies.Enter(level, depth, seed);
             Pickups.Enter(level.Points.Caches, tileset, seed, rewardMultiplier);
         }
         else if (scene is RangeScene rangeScene)
         {
             range = rangeScene;
-            Enemies.Attach(actors, rangeScene.SetTargetCount);
+            strikes.AttachProps(rangeScene.Props);
+            Enemies.Attach(actors, strikes, rangeScene.SetTargetCount);
             Enemies.EnterRange(rangeScene.Session, rangeScene.Definition.ToWanderArea(), seed);
             rangeScene.SetTargetCount(Enemies.AliveCount);
             Pickups.Leave();
@@ -109,7 +122,7 @@ internal sealed class Play : IDisposable
         else
         {
             range = null;
-            Enemies.Attach(actors);
+            Enemies.Attach(actors, strikes);
             Enemies.Leave();
             Pickups.Leave();
         }
@@ -253,7 +266,7 @@ internal sealed class Play : IDisposable
         return notice;
     }
 
-    /// <summary>One world step: awake effects, enemies, range physics, the player's action and shots, the body, then roster settle. Returns whether the player fell.</summary>
+    /// <summary>One world step: awake effects, enemy decisions, unified <see cref="CombatStrikes"/> step, body motion with pushes, range physics, and roster settle. Returns whether the player fell.</summary>
     internal bool Step(float seconds, FpsInputFrame frame, bool jump)
     {
         if (useRemaining > 0f)
@@ -271,18 +284,20 @@ internal sealed class Play : IDisposable
         {
             Vitals.Step(seconds);
         }
-        Enemies.Step(seconds, Combat.Actor, advanceEffects: actors is null);
+
+        Combat.SyncAim();
+        Enemies.StepDecisions(seconds);
+        strikes?.Step(seconds);
+        Combat.StepHeld(seconds);
+        Enemies.StepBodies(seconds);
+
         if (range is { } r)
         {
-            Combat.Step(seconds, [.. Enemies.Living, .. r.Props.Targets], advanceEffects: actors is null);
             r.Step(seconds);
             r.SetTargetCount(Enemies.AliveCount);
         }
-        else
-        {
-            Combat.Step(seconds, Enemies.Living, advanceEffects: actors is null);
-        }
-        walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet));
+
+        walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet), push: Combat.TakePush());
         actors?.FinishStep(seconds);
         return Defeated;
     }
@@ -309,7 +324,9 @@ internal sealed class Play : IDisposable
         walker.BindActors(null);
         Combat.Detach();
         Enemies.Leave();
-        Enemies.Attach(null);
+        Enemies.Attach(null, null);
+        strikes?.AttachProps(null);
+        strikes = null;
         actors?.Dispose();
         actors = null;
     }

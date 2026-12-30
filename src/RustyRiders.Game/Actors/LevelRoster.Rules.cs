@@ -26,9 +26,9 @@ internal sealed partial class LevelRoster
         {
             actor.Add(new Body(playerBody));
             actor.Add(new Side(RiderSides.Player));
-            actor.Add(new Doing());
+            actor.Add(PlayerDoing);
             actor.Add(vitals.Stats.Stats);
-            actor.Add(new RiderActor(RiderRole.Player, vitals.Stats));
+            actor.Add(new RiderActor(RiderRole.Player, "Player", vitals.Stats, PlayerDoing, RiderActor.PlayerReels));
             vitals.Stats.BindHealth(this, who);
             return;
         }
@@ -36,15 +36,12 @@ internal sealed partial class LevelRoster
             throw new InvalidOperationException($"No pending actor specification for {who} ({origin}).");
         actor.Add(spawn.Body);
         actor.Add(new Side(spawn.Side));
-        actor.Add(new Doing());
+        actor.Add(spawn.Rider.Doing);
         actor.Add(spawn.Rider.Stats.Stats);
         actor.Add(spawn.Rider);
         spawn.Rider.Stats.BindHealth(this, who);
         if (spawn.Rider.Role == RiderRole.Enemy && spawn.Rider.Enemy is { } enemy)
-        {
             livingEnemies.Add(enemy);
-            livingEnemyTargets.Add(enemy);
-        }
     }
 
     public RiderKept? Read(ActorId who, Actor actor, ActorOrigin origin) => null;
@@ -57,7 +54,6 @@ internal sealed partial class LevelRoster
         if (rider.Role == RiderRole.Enemy && rider.Enemy is { } enemy)
         {
             livingEnemies.Remove(enemy);
-            livingEnemyTargets.Remove(enemy);
             corpseEnemies.Remove(enemy);
             if (!Disposed) onEnemyRemoved?.Invoke(enemy);
         }
@@ -98,7 +94,6 @@ internal sealed partial class LevelRoster
                 case RiderRole.Enemy when rider.Enemy is { } enemy:
                     enemy.Dead = true;
                     livingEnemies.Remove(enemy);
-                    livingEnemyTargets.Remove(enemy);
                     corpseEnemies.Add(enemy);
                     onEnemyDied?.Invoke(enemy);
                     break;

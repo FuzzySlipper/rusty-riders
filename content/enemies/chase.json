@@ -23,5 +23,16 @@
     "searchDistance": 6.0,
     "searchStride": 2.0,
     "retreatAside": 2.0
+  },
+  "pressure": {
+    "pause": 1.6,
+    "atOnce": 2,
+    "knows": 5.0,
+    "unknownLast": true,
+    "firstMisses": true,
+    "near": 4.5,
+    "apart": 0.35,
+    "patience": 2.0,
+    "fromBehind": 1.5
   }
 }

@@ -8,10 +8,10 @@ namespace RustyRiders.Game.Enemies;
 
 /// <summary>
 /// The enemies as their kinds' converted, animated models: each enemy has its own appearance and animation instance,
-/// plays its kind's clip for what it is doing (standing, walking, flinching), samples the attack clip at its action's
-/// progress so the windup runs up to the strike, and a fallen enemy plays its death once and stays where it fell. A kind
-/// without a model, or whose model or clips did not open, is drawn as its box. Animation runs on the Engine's world
-/// time, so it holds with the world. Adapted from rusty-hotel's <c>ResidentView</c> (Den doc `reuse`).
+/// plays its kind's clip for what its authoritative <see cref="Doing"/> is doing (standing, walking, flinching/staggered),
+/// samples the attack clip at its action's progress so the windup runs up to the strike, and a fallen enemy plays its
+/// death once and stays where it fell. A kind without a model, or whose model or clips did not open, is drawn as its box.
+/// Animation runs on the Engine's world time, so it holds with the world.
 /// </summary>
 internal sealed class EnemyView : IDisposable
 {
@@ -69,19 +69,21 @@ internal sealed class EnemyView : IDisposable
             {
                 EnemyModel look = enemy.Kind.Look.Model!;
                 Quaternion turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -enemy.Yaw + look.YawDegrees * MathF.PI / 180);
-                facts.Add(new AppearanceFact(id, false, 0, new Transform(enemy.Feet, turn, new Vector3(body.Scale)), body.Appearance, true, RenderLayer.Scene));
+                facts.Add(new AppearanceFact(id, false, 0, new Transform(enemy.Feet + Vector3.UnitY * enemy.Doing.Rise, turn, new Vector3(body.Scale)),
+                    body.Appearance, true, RenderLayer.Scene));
             }
             else if (enemy.Alive)
             {
                 (Appearance normal, Appearance windup) = boxes[enemy.Kind.Id];
-                facts.Add(new AppearanceFact(id, false, 0, enemy.Transform, enemy.User.Phase == ActionPhase.Windup ? windup : normal, true, RenderLayer.Scene));
+                bool windingUp = enemy.Doing.Is is DoingIs.Warning or DoingIs.Committed;
+                facts.Add(new AppearanceFact(id, false, 0, enemy.Transform, windingUp ? windup : normal, true, RenderLayer.Scene));
             }
         }
         return facts;
     }
 
     /// <summary>Sets each modelled enemy's clip once its body is in the published snapshot, and disposes any retired bodies now absent from it.</summary>
-    internal void Animate(IReadOnlyList<Enemy> living, IReadOnlyList<Enemy> fallen)
+    internal void Animate(IReadOnlyList<Enemy> living, IReadOnlyList<Enemy> fallen, CombatStrikes? combat)
     {
         FlushRetired();
         foreach (Enemy enemy in living.Concat(fallen))
@@ -95,8 +97,11 @@ internal sealed class EnemyView : IDisposable
                 Play(body, clips.Death, AnimationLoopMode.Once);
                 continue;
             }
-            float progress = enemy.User.PhaseProgress, strike = look.StrikeAt;
-            float? sample = enemy.User.Phase switch
+            DoingView doing = combat is not null
+                ? combat.ViewOf(enemy.ActorId, enemy.Doing, enemy.Doing.Count)
+                : DoingView.Idle;
+            float progress = doing.PhaseProgress, strike = look.StrikeAt;
+            float? sample = doing.Phase switch
             {
                 ActionPhase.Windup => strike * progress,
                 ActionPhase.Commit => strike + (1 - strike) * CommitShare * progress,
@@ -113,7 +118,7 @@ internal sealed class EnemyView : IDisposable
             }
             Vector3 velocity = enemy.Motion.ControlledVelocity;
             bool walking = new Vector2(velocity.X, velocity.Z).Length() > Walking;
-            if (enemy.HurtFor > 0) Play(body, clips.Hit, AnimationLoopMode.Once);
+            if (enemy.HurtFor > 0 || enemy.Doing.Is is DoingIs.Flinch or DoingIs.Stagger) Play(body, clips.Hit, AnimationLoopMode.Once);
             else Play(body, walking ? clips.Walk : clips.Idle, AnimationLoopMode.Repeat);
         }
     }

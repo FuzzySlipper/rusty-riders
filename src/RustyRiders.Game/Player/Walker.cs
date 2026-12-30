@@ -237,15 +237,16 @@ internal sealed class Walker : IDisposable
 
     /// <param name="movementScale">How much of the movement speed moves the body (0 while stunned, else pace).</param>
     /// <param name="externalVelocity">A velocity driving the body regardless of input (a knockback effect).</param>
+    /// <param name="push">Metres pushed this step by a blow or blast (<see cref="Doing.Goes"/>).</param>
     /// <param name="groundRevision">Optional caller revision bumped when scene collision changes while held.</param>
-    internal void Step(FpsInputFrame input, bool jumpPressed, float delta, float movementScale, Vector3 externalVelocity, ulong groundRevision = 0)
+    internal void Step(FpsInputFrame input, bool jumpPressed, float delta, float movementScale, Vector3 externalVelocity, Vector3 push = default, ulong groundRevision = 0)
     {
         if (Flying) return;
 
         bool canMove = float.IsFinite(movementScale) && movementScale > 0f;
         moveRules.MovementScale = canMove ? movementScale : 0f;
         Vector2 wish = canMove ? input.Movement : Vector2.Zero;
-        Vector3 shove = externalVelocity * delta;
+        Vector3 shove = externalVelocity * delta + push;
         bool shouldJump = (jumpPressed || jumpPending) && canMove;
         jumpPending = false;
 

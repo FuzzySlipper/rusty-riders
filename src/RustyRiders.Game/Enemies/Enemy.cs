@@ -1,7 +1,6 @@
 using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.Mechanics;
-using RustyRiders.Game.Actions;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Mechanics;
 using RustyWorlds.Actors;
@@ -13,11 +12,11 @@ namespace RustyRiders.Game.Enemies;
 internal enum EnemyRole { Resident, Chaser, Wanderer }
 
 /// <summary>
-/// One enemy's live state: its <see cref="ActorId"/> in the active <see cref="Actors.LevelRoster"/>, its kind, stats and
-/// action timing, its body (a capsule stepped by the Engine character controller), the way it faces, whether it knows
-/// where the player is, and its RustyWorlds walking/pursuit state.
+/// One enemy's live state: its <see cref="ActorId"/> and shared <see cref="Doing"/> in the active
+/// <see cref="Actors.LevelRoster"/>, its kind and stats, its physical capsule stepped by the Engine character
+/// controller, the way it faces, whether it knows where the player is, and its RustyWorlds walking/pursuit state.
 /// </summary>
-internal sealed class Enemy : IActionActor, INamed
+internal sealed class Enemy : INamed
 {
     private readonly Vector3 half;
     private readonly Track health;
@@ -27,12 +26,13 @@ internal sealed class Enemy : IActionActor, INamed
     /// <summary>Pursuit memory owned by this enemy and advanced in place by <see cref="Pursuit.Step"/>.</summary>
     internal PursuitMemory Pursuit;
 
-    internal Enemy(ActorId actorId, EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, EnemyRole role, BodySize body)
+    internal Enemy(ActorId actorId, EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, EnemyRole role, BodySize body, Doing doing)
     {
         ActorId = actorId;
         Kind = kind;
         Role = role;
         Body = body;
+        Doing = doing;
         half = new Vector3(kind.Look.Size[0] / 2f, kind.Look.Size[1] / 2f, kind.Look.Size[2] / 2f);
         Centre = feet + Vector3.UnitY * half.Y;
         Aware = role == EnemyRole.Chaser;
@@ -45,7 +45,8 @@ internal sealed class Enemy : IActionActor, INamed
     internal EnemyKind Kind { get; }
     internal EnemyRole Role { get; }
     internal BodySize Body { get; }
-    internal ActionUser User { get; } = new();
+    /// <summary>The single authoritative <see cref="RustyWorlds.Actors.Doing"/> component registered on this enemy's roster actor.</summary>
+    internal Doing Doing { get; }
     /// <summary>The capsule's centre, as the character controller moves it.</summary>
     internal Vector3 Centre { get; set; }
     internal CharacterMotion Motion { get; set; }
@@ -70,20 +71,21 @@ internal sealed class Enemy : IActionActor, INamed
     internal bool Dead { get; set; }
     /// <summary>World seconds left of the flinch after it was hurt (its hit clip plays meanwhile).</summary>
     internal float HurtFor { get; set; }
+    /// <summary>Pending movement step chosen by <see cref="EnemyDirector.StepDecisions"/> to apply after <see cref="Strikes.Step"/>.</summary>
+    internal WalkStep PendingWalk { get; set; }
+    internal float PendingPaceScale { get; set; }
+    internal bool HasPendingWalk { get; set; }
+
     internal Vector3 Feet => Centre - Vector3.UnitY * half.Y;
+    internal Vector3 Eye => Feet + Vector3.UnitY * (half.Y * 1.7f);
     internal int Health => health.ValueInt;
     internal float Pace => (float)pace.Value;
     internal float ActionTime => (float)actionTime.Value;
 
     public string Name => Kind.Name;
-    public ActorStats Stats { get; }
-    public ActorId ActorId { get; }
-    public ulong Entity => ActorId.Value;
-    public Vector3 Position => Centre;
-    public Vector3 Eye => Feet + Vector3.UnitY * (half.Y * 1.7f);
-    public SpatialEntityCollider Hitbox => new(Entity, Centre - half, Centre + half, CombatGroups.Target, uint.MaxValue, true, false, false);
-    public bool Alive => !Dead && health.ValueInt > 0;
-    public IEnumerable<ActiveContribution> Contributions => Stats.Effects.HitContributions;
-    public IEnumerable<string> HitEffects => [];
-    internal Transform Transform => new(Centre, Quaternion.CreateFromAxisAngle(Vector3.UnitY, -Yaw), half * 2);
+    internal ActorStats Stats { get; }
+    internal ActorId ActorId { get; }
+    internal ulong Entity => ActorId.Value;
+    internal bool Alive => !Dead && health.ValueInt > 0;
+    internal Transform Transform => new(Centre + Vector3.UnitY * Doing.Rise, Quaternion.CreateFromAxisAngle(Vector3.UnitY, -Yaw), half * 2);
 }

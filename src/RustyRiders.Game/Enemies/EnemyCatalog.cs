@@ -1,8 +1,10 @@
+using System.Numerics;
 using System.Text.Json.Serialization;
 using Rusty.Engine;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Content;
 using RustyRiders.Game.Mechanics;
+using RustyWorlds.Actors;
 using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Enemies;
@@ -35,11 +37,14 @@ internal sealed record EnemyCatalog(EnemyKind[] Kinds, ChaseTuning Chase, ChaseM
 /// <summary>
 /// One kind of enemy, composed from typed parts: its look (a box, and the colour it flashes while winding up), its stats,
 /// the action it fights with and the reach it uses it from, the distance a ranged kind keeps (0 closes in), its speed in
-/// metres a second, and its senses: sight distance and field of view, and the radius it hears the player within.
+/// metres a second, its senses, and optional authored <see cref="Lunge"/>, <see cref="Reels"/> and <see cref="Guard"/> curves.
 /// </summary>
 internal sealed record EnemyKind(string Id, string Name, EnemyLook Look, ActorStatBlock Stats, string Action, float AttackRange,
-    float KeepAway, float Speed, float Sight, float FieldOfViewDegrees, float Hearing)
+    float KeepAway, float Speed, float Sight, float FieldOfViewDegrees, float Hearing,
+    EnemyLunge? Lunge = null, EnemyReels? Reels = null, EnemyGuard? Guard = null)
 {
+    internal ReelValues EffectiveReels => (Reels ?? EnemyReels.Default).ToReelValues();
+
     internal void Validate(string at, MechanicsDefinition mechanics, ActionCatalog actions)
     {
         const string path = EnemyCatalog.KindsPath;
@@ -61,7 +66,161 @@ internal sealed record EnemyKind(string Id, string Name, EnemyLook Look, ActorSt
         Authored.Positive(path, $"{at}.sight", Sight);
         Authored.Within(path, $"{at}.fieldOfViewDegrees", FieldOfViewDegrees, 1, 360);
         Authored.AtLeast(path, $"{at}.hearing", Hearing, 0);
+        Lunge?.Validate(path, $"{at}.lunge");
+        Reels?.Validate(path, $"{at}.reels");
+        Guard?.Validate(path, $"{at}.guard");
     }
+}
+
+/// <summary>Authored <see cref="Lunge"/> parameters for a melee enemy kind.</summary>
+internal sealed record EnemyLunge(
+    float Back,
+    float Holds,
+    float Strike,
+    float Recovery,
+    float[] HandFrom,
+    float[] HandTo,
+    float BladeRight,
+    float BladeUp,
+    float Drawn,
+    float Climax,
+    SwingsFrom From,
+    float ComesTo,
+    float ComesAtMost,
+    float TurnsInWarning,
+    float TurnsUntil,
+    float TurnsBetween,
+    float TurnsSmooth,
+    float EndsUp = 0,
+    float ToSide = 0.35f,
+    float Leads = 16,
+    float GrowsFrom = 0.35f,
+    float OutAt = 1,
+    float ComesAtSpeed = 9,
+    float Leaps = 0,
+    float AimsAhead = 0)
+{
+    internal void Validate(string path, string at)
+    {
+        Authored.Positive(path, $"{at}.back", Back);
+        Authored.AtLeast(path, $"{at}.holds", Holds, 0);
+        Authored.Positive(path, $"{at}.strike", Strike);
+        Authored.AtLeast(path, $"{at}.recovery", Recovery, 0);
+        Authored.Point(path, $"{at}.handFrom", HandFrom);
+        Authored.Point(path, $"{at}.handTo", HandTo);
+        Authored.Finite(path, $"{at}.bladeRight", BladeRight);
+        Authored.Finite(path, $"{at}.bladeUp", BladeUp);
+        Authored.Finite(path, $"{at}.endsUp", EndsUp);
+        Authored.Positive(path, $"{at}.drawn", Drawn);
+        Authored.Positive(path, $"{at}.climax", Climax);
+        Authored.AtLeast(path, $"{at}.toSide", ToSide, 0);
+        Authored.Within(path, $"{at}.leads", Leads, 0, 90);
+        Authored.Within(path, $"{at}.growsFrom", GrowsFrom, 0, 1);
+        Authored.Within(path, $"{at}.outAt", OutAt, GrowsFrom, 1);
+        Authored.AtLeast(path, $"{at}.comesTo", ComesTo, 0);
+        Authored.AtLeast(path, $"{at}.comesAtMost", ComesAtMost, 0);
+        Authored.Positive(path, $"{at}.comesAtSpeed", ComesAtSpeed);
+        Authored.AtLeast(path, $"{at}.leaps", Leaps, 0);
+        Authored.Within(path, $"{at}.aimsAhead", AimsAhead, 0, 1);
+        Authored.AtLeast(path, $"{at}.turnsInWarning", TurnsInWarning, 0);
+        Authored.AtLeast(path, $"{at}.turnsUntil", TurnsUntil, 0);
+        Authored.AtLeast(path, $"{at}.turnsBetween", TurnsBetween, 0);
+        Authored.AtLeast(path, $"{at}.turnsSmooth", TurnsSmooth, 0);
+    }
+
+    internal Lunge ToLunge(float actionTimeScale)
+    {
+        float scale = MathF.Max(0.25f, actionTimeScale);
+        return new Lunge(
+            new BlowTimes(Back * scale, Strike * scale, Recovery * scale) { Holds = Holds * scale },
+            new BlowPath(Authored.Vector(HandFrom), Authored.Vector(HandTo), BladeRight, BladeUp) { EndsUp = EndsUp },
+            new BlowCurve(Drawn, Climax) { From = From, ToSide = ToSide, Leads = Leads, GrowsFrom = GrowsFrom, OutAt = OutAt },
+            new TurnValues(TurnsInWarning, TurnsUntil, TurnsBetween, TurnsSmooth))
+        {
+            ComesTo = ComesTo,
+            ComesAtMost = ComesAtMost,
+            ComesAtSpeed = ComesAtSpeed,
+            Leaps = Leaps,
+            AimsAhead = AimsAhead,
+        };
+    }
+}
+
+/// <summary>Authored <see cref="ReelValues"/> (weight, flinch and stagger response) for an enemy kind.</summary>
+internal sealed record EnemyReels(
+    float Weight = 1f,
+    float Lightest = 0.4f,
+    float StandsFrom = 3f,
+    bool FlinchStops = true,
+    float FlinchesAgain = 1f,
+    float Flinches = 0.3f,
+    float Staggers = 0.9f,
+    float Pushed = 0.15f)
+{
+    internal static EnemyReels Default { get; } = new();
+
+    internal void Validate(string path, string at)
+    {
+        Authored.Positive(path, $"{at}.weight", Weight);
+        Authored.Positive(path, $"{at}.lightest", Lightest);
+        Authored.Positive(path, $"{at}.standsFrom", StandsFrom);
+        Authored.AtLeast(path, $"{at}.flinchesAgain", FlinchesAgain, 0);
+        Authored.Positive(path, $"{at}.flinches", Flinches);
+        Authored.Positive(path, $"{at}.staggers", Staggers);
+        Authored.Positive(path, $"{at}.pushed", Pushed);
+    }
+
+    internal ReelValues ToReelValues() => new()
+    {
+        Weight = Weight,
+        Lightest = Lightest,
+        StandsFrom = StandsFrom,
+        FlinchStops = FlinchStops,
+        FlinchesAgain = FlinchesAgain,
+        Flinches = Flinches,
+        Staggers = Staggers,
+        Pushed = Pushed,
+    };
+}
+
+/// <summary>Authored <see cref="GuardValues"/> for a guarding enemy kind.</summary>
+internal sealed record EnemyGuard(
+    float Rises = 0.13f,
+    float Falls = 0.18f,
+    float CountsFrom = 0.8f,
+    float Least = 0.3f,
+    float Covers = 60f,
+    float Holds = 5f,
+    float Grace = 0.6f,
+    float Grows = 1.4f,
+    float Breath = 100f,
+    float CostPerBlow = 20f)
+{
+    internal void Validate(string path, string at)
+    {
+        Authored.Positive(path, $"{at}.rises", Rises);
+        Authored.Positive(path, $"{at}.falls", Falls);
+        Authored.Within(path, $"{at}.countsFrom", CountsFrom, 0.05f, 1f);
+        Authored.AtLeast(path, $"{at}.least", Least, 0);
+        Authored.Within(path, $"{at}.covers", Covers, 1f, 180f);
+        Authored.AtLeast(path, $"{at}.holds", Holds, 0);
+        Authored.AtLeast(path, $"{at}.grace", Grace, 0);
+        Authored.Positive(path, $"{at}.grows", Grows);
+        Authored.Positive(path, $"{at}.breath", Breath);
+        Authored.AtLeast(path, $"{at}.costPerBlow", CostPerBlow, 0);
+    }
+
+    internal GuardValues ToGuardValues() => new()
+    {
+        Rises = Rises,
+        Falls = Falls,
+        CountsFrom = CountsFrom,
+        Least = Least,
+        Covers = Covers,
+        Holds = Holds,
+        Grace = Grace,
+        Grows = Grows,
+    };
 }
 
 /// <summary>
@@ -125,6 +284,49 @@ internal sealed record EnemyWalkingTuning(
 }
 
 /// <summary>
+/// Optional RustyWorlds <see cref="PressureValues"/> tuning on the player (turn-taking, post-hit recovery pause, and
+/// unseen gunner first-shot-misses fairness during chase waves).
+/// </summary>
+internal sealed record EnemyPressureTuning(
+    float Pause = 1.6f,
+    int AtOnce = 2,
+    float Knows = 5.0f,
+    bool UnknownLast = true,
+    bool FirstMisses = true,
+    float Near = 4.5f,
+    float Apart = 0.35f,
+    float Patience = 2.0f,
+    float FromBehind = 1.5f)
+{
+    internal static EnemyPressureTuning Default { get; } = new();
+
+    internal void Validate()
+    {
+        const string path = ChaseTuning.Path;
+        Authored.AtLeast(path, "pressure.pause", Pause, 0);
+        Authored.Require(AtOnce >= 1, path, "pressure.atOnce", "must be at least 1.");
+        Authored.Positive(path, "pressure.knows", Knows);
+        Authored.AtLeast(path, "pressure.near", Near, 0);
+        Authored.AtLeast(path, "pressure.apart", Apart, 0);
+        Authored.AtLeast(path, "pressure.patience", Patience, 0);
+        Authored.AtLeast(path, "pressure.fromBehind", FromBehind, 1);
+    }
+
+    internal PressureValues ToPressureValues() => new()
+    {
+        Pause = Pause,
+        AtOnce = AtOnce,
+        Knows = Knows,
+        UnknownLast = UnknownLast,
+        FirstMisses = FirstMisses,
+        Near = Near,
+        Apart = Apart,
+        Patience = Patience,
+        FromBehind = FromBehind,
+    };
+}
+
+/// <summary>
 /// How a level's chase escalates, in world seconds. On arrival a timer of <see cref="ChaseSeconds"/> runs; then waves
 /// come through the entry portal, the first <see cref="WaveSize"/> strong and each later one <see cref="WaveGrowth"/>
 /// larger, <see cref="WaveSeconds"/> apart and each interval <see cref="WaveShrink"/> shorter (never below the curve's
@@ -134,11 +336,12 @@ internal sealed record EnemyWalkingTuning(
 /// </summary>
 internal sealed record ChaseTuning(DepthCurve ChaseSeconds, DepthCurve WaveSize, float WaveGrowth, DepthCurve WaveSeconds, float WaveShrink,
     int MaximumAlive, KindWeight[] WaveKinds, int ResidentsPerSpot, KindWeight[] ResidentKinds, float SpawnSpread, float RepathSeconds,
-    float Separation, float WarningSeconds, EnemyWalkingTuning? Walking = null)
+    float Separation, float WarningSeconds, EnemyWalkingTuning? Walking = null, EnemyPressureTuning? Pressure = null)
 {
     internal const string Path = "enemies/chase.json";
 
     internal EnemyWalkingTuning EffectiveWalking => Walking ?? EnemyWalkingTuning.Default;
+    internal EnemyPressureTuning EffectivePressure => Pressure ?? EnemyPressureTuning.Default;
 
     internal void Validate(EnemyKind[] kinds)
     {
@@ -156,6 +359,7 @@ internal sealed record ChaseTuning(DepthCurve ChaseSeconds, DepthCurve WaveSize,
         Authored.AtLeast(Path, "separation", Separation, 0);
         Authored.AtLeast(Path, "warningSeconds", WarningSeconds, 0);
         EffectiveWalking.Validate();
+        EffectivePressure.Validate();
 
         void Weights(string field, KindWeight[] weights)
         {
@@ -193,10 +397,12 @@ internal sealed record ChaseMessages(string Chase, string Wave, string Warning, 
 
 // Authored: missing constructor values, nulls in non-nullable fields and unknown members are errors, not defaults.
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    UseStringEnumConverter = true,
     RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(EnemyKindFile))]
 [JsonSerializable(typeof(ChaseTuning))]
 [JsonSerializable(typeof(EnemyWalkingTuning))]
+[JsonSerializable(typeof(EnemyPressureTuning))]
 [JsonSerializable(typeof(ChaseMessages))]
 internal sealed partial class EnemyJson : JsonSerializerContext;
