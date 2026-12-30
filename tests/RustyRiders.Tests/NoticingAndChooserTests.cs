@@ -445,6 +445,213 @@ public sealed class NoticingAndChooserTests
     }
 
     [Fact]
+    public void Already_facing_resident_emits_visible_uneasy_warning_cue_before_Knows()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyK), RidersHost.KeyUp(KeyboardControl.KeyK)]);
+            LevelRoster actors = product.Play.Actors!;
+            EnemyDirector enemies = product.Play.Enemies;
+            ClearEnemies(actors, enemies);
+
+            Vector3 playerSpot = new(0f, 0f, 6f);
+            Vector3 residentSpot = new(0f, 0f, -2f);
+            product.Walker.Place(playerSpot, yawDegrees: 0f, onFloor: true);
+
+            // Spawn resident ALREADY facing straight toward the player (no turn needed during Uneasy).
+            float facingPlayerYaw = Facing.Yaw(playerSpot - residentSpot);
+            Enemy resident = enemies.SpawnAt("ripper", residentSpot, EnemyRole.Resident, yaw: facingPlayerYaw);
+            ulong alertId = EnemyView.AlertObjectId(resident.ActorId);
+
+            Assert.Equal(Awareness.Unaware, resident.Awareness);
+            Assert.DoesNotContain(enemies.Facts(), f => f.ObjectId == alertId);
+
+            // Step until the resident crosses into Uneasy (before Knows) and verify the overhead warning marker publishes.
+            bool sawUneasyMarker = false;
+            float firstScale = 0f;
+            float laterScale = 0f;
+            for (int i = 0; i < 600 && resident.Awareness != Awareness.Knows; i++)
+            {
+                enemies.Step(Dt);
+                if (resident.Awareness == Awareness.Uneasy)
+                {
+                    AppearanceFact[] facts = [.. enemies.Facts()];
+                    AppearanceFact marker = Assert.Single(facts, f => f.ObjectId == alertId);
+                    Assert.True(marker.Visible);
+                    Assert.True(marker.Transform.Translation.Y > resident.Feet.Y + resident.Body.Height,
+                        "Expected Uneasy warning marker above the resident's head.");
+                    if (!sawUneasyMarker)
+                    {
+                        sawUneasyMarker = true;
+                        firstScale = marker.Transform.Scale.X;
+                    }
+                    else
+                    {
+                        laterScale = marker.Transform.Scale.X;
+                    }
+                }
+            }
+
+            Assert.True(sawUneasyMarker, "Expected already-facing resident to publish visible Uneasy warning marker before Knows.");
+            Assert.True(laterScale >= firstScale, "Expected Uneasy marker to grow as suspicion rises.");
+            Assert.Equal(Awareness.Knows, resident.Awareness);
+            Assert.DoesNotContain(enemies.Facts(), f => f.ObjectId == alertId);
+        });
+    }
+
+    [Fact]
+    public void Sight_rule_enforces_authored_field_of_view_for_shipped_kinds()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyK), RidersHost.KeyUp(KeyboardControl.KeyK)]);
+            LevelRoster actors = product.Play.Actors!;
+            EnemyDirector enemies = product.Play.Enemies;
+            ClearEnemies(actors, enemies);
+
+            // Quiet standing player 6 m away at 65° off the resident's forward axis (-Z, yaw 0):
+            // outside gunner & brute 120° FOV (±60° half-angle), inside ripper 140° FOV (±70° half-angle).
+            Vector3 residentSpot = new(0f, 0f, 2f);
+            float offAxisRad = 65f * MathF.PI / 180f;
+            Vector3 playerSpot = residentSpot + new Vector3(MathF.Sin(offAxisRad) * 6f, 0f, -MathF.Cos(offAxisRad) * 6f);
+            product.Walker.Place(playerSpot, yawDegrees: 0f, onFloor: true);
+
+            Enemy gunner = enemies.SpawnAt("gunner", residentSpot, EnemyRole.Resident, yaw: 0f);
+            Enemy brute = enemies.SpawnAt("brute", residentSpot + new Vector3(-2f, 0f, 0f), EnemyRole.Resident, yaw: 0f);
+            for (int i = 0; i < 180; i++) enemies.Step(Dt);
+
+            Assert.Equal(Awareness.Unaware, gunner.Awareness);
+            Assert.Equal(0f, gunner.AwarenessShare);
+            Assert.Equal(Awareness.Unaware, brute.Awareness);
+            Assert.Equal(0f, brute.AwarenessShare);
+            string? gunnerWhy = enemies.Noticing!.Explain(gunner.WatcherId, EnemyNoticing.PlayerSubjectId)?.ToString();
+            Assert.NotNull(gunnerWhy);
+            Assert.Contains("outside field of view", gunnerWhy, StringComparison.Ordinal);
+
+            // Same 65° angle for a ripper (140° FOV -> ±70° half-angle): sees the player in peripheral vision and progresses to Knows.
+            ClearEnemies(actors, enemies);
+            Enemy ripper = enemies.SpawnAt("ripper", residentSpot, EnemyRole.Resident, yaw: 0f);
+            enemies.Step(Dt);
+            Reason? ripperReason = enemies.Noticing.Explain(ripper.WatcherId, EnemyNoticing.PlayerSubjectId);
+            Assert.NotNull(ripperReason);
+            Assert.True(ripperReason.Comes > 0f, $"Expected ripper (140° FOV) to gain sight at 65° off axis; got '{ripperReason}'.");
+            bool sawUneasy = false;
+            for (int i = 0; i < 600 && ripper.Awareness != Awareness.Knows; i++)
+            {
+                enemies.Step(Dt);
+                if (ripper.Awareness == Awareness.Uneasy) sawUneasy = true;
+            }
+            Assert.True(sawUneasy, "Expected ripper at 65° off axis to pass through Uneasy.");
+            Assert.Equal(Awareness.Knows, ripper.Awareness);
+        });
+    }
+
+    [Fact]
+    public void Chooser_rejects_in_range_attack_when_wall_blocks_line_of_sight_and_picks_alternative()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            LevelScene level = product.Scenes.Level!;
+            LevelRoster actors = product.Play.Actors!;
+            EnemyDirector enemies = product.Play.Enemies;
+            ClearEnemies(actors, enemies);
+
+            (Vector3 shooterSpot, Vector3 clearPlayer, Vector3 blockedPlayer) = FindGunnerLosPair(level, actors.Barriers);
+
+            // 1. Clear-LOS counterpart (> 9 m keepAway, <= 22 m attackRange): turn-eligible gunner picks 'bolt'.
+            product.Walker.Place(clearPlayer, yawDegrees: 0f, onFloor: true);
+            Enemy clearGunner = enemies.SpawnAt("gunner", shooterSpot, EnemyRole.Chaser, yaw: Facing.Yaw(clearPlayer - shooterSpot));
+            enemies.Step(Dt);
+            Assert.Equal("bolt", clearGunner.Mind.Chosen?.Name);
+
+            // 2. Wall-blocked counterpart at an in-range, turn-eligible spot: Chooser rejects 'bolt' for lack of sight and picks 'advance'.
+            ClearEnemies(actors, enemies);
+            product.Walker.Place(blockedPlayer, yawDegrees: 0f, onFloor: true);
+            Enemy blockedGunner = enemies.SpawnAt("gunner", shooterSpot, EnemyRole.Chaser, yaw: Facing.Yaw(blockedPlayer - shooterSpot));
+            Assert.True(actors.Barriers.Stops(Reaching.Look, blockedGunner.Eye, product.Walker.EyePosition),
+                "Expected solid level wall to block LOS between gunner and player.");
+            Assert.True(PlanarDistance(shooterSpot, blockedPlayer) <= blockedGunner.Kind.AttackRange,
+                "Expected blocked player to remain within gunner AttackRange.");
+
+            enemies.Step(Dt);
+            Assert.NotEqual("bolt", blockedGunner.Mind.Chosen?.Name);
+            Assert.Equal("advance", blockedGunner.Mind.Chosen?.Name);
+            Assert.Contains("bolt", blockedGunner.Mind.DecisionReason, StringComparison.Ordinal);
+            Assert.Contains("no clear line", blockedGunner.Mind.DecisionReason, StringComparison.Ordinal);
+        });
+    }
+
+    private static (Vector3 Shooter, Vector3 ClearPlayer, Vector3 BlockedPlayer) FindGunnerLosPair(LevelScene level, Barriers barriers)
+    {
+        foreach (PlanDoorway doorway in level.Plan.Doorways)
+        {
+            Vector3 rawDoor = new(-doorway.Centre.X, 0f, doorway.Centre.Y);
+            Vector3 intoRoom = Vector3.Normalize(new(-doorway.IntoRoom.X, 0f, doorway.IntoRoom.Y));
+            Vector3 perp = new(-intoRoom.Z, 0f, intoRoom.X);
+            if (level.Navigation.Nearest(rawDoor) is not Vector3 doorCentre || PlanarDistance(doorCentre, rawDoor) > 1.5f)
+                continue;
+
+            foreach (float roomDepth in new[] { 4.5f, 5.5f, 6.5f, 3.5f })
+            {
+                if (level.Navigation.Nearest(doorCentre + intoRoom * roomDepth) is not Vector3 shooter) continue;
+                if (PlanarDistance(shooter, doorCentre + intoRoom * roomDepth) > 0.8f) continue;
+
+                // Clear player 9.5..20 m away along the open doorway sightline (beyond gunner KeepAway 9 m, within AttackRange 22 m).
+                Vector3? clearSpot = null;
+                foreach (float corrDepth in new[] { 5.5f, 6.5f, 7.5f, 8.5f, 4.5f })
+                {
+                    if (level.Navigation.Nearest(doorCentre - intoRoom * corrDepth) is not Vector3 candidate) continue;
+                    float dist = PlanarDistance(shooter, candidate);
+                    if (dist < 9.5f || dist > 20.0f) continue;
+                    if (!barriers.Stops(Reaching.Look, shooter + Vector3.UnitY * 1.4f, candidate + Vector3.UnitY * 1.4f))
+                    {
+                        clearSpot = candidate;
+                        break;
+                    }
+                }
+                if (clearSpot is not Vector3 clear) continue;
+
+                // Blocked player within gunner AttackRange (9.5..20 m) behind the flanking wall.
+                foreach (float sideSign in new[] { 1f, -1f })
+                {
+                    foreach (float corrDepth in new[] { 4.5f, 5.5f, 6.5f, 7.5f, 3.5f })
+                    {
+                        foreach (float side in new[] { 3.5f, 4.5f, 5.5f, 6.5f, 7.5f })
+                        {
+                            Vector3 probe = doorCentre - intoRoom * corrDepth + perp * (sideSign * side);
+                            if (level.Navigation.Nearest(probe) is not Vector3 blocked) continue;
+                            if (PlanarDistance(blocked, probe) > 0.9f) continue;
+                            float dist = PlanarDistance(shooter, blocked);
+                            if (dist < 9.5f || dist > 20.0f) continue;
+                            if (barriers.Stops(Reaching.Look, shooter + Vector3.UnitY * 1.4f, blocked + Vector3.UnitY * 1.4f))
+                                return (shooter, clear, blocked);
+                        }
+                    }
+                }
+            }
+        }
+        throw new InvalidOperationException("Could not find clear vs wall-blocked in-range gunner positions on the generated level.");
+    }
+
+    [Fact]
     public void Optional_Courage_wavers_then_flees_via_Fleeing_Refuge_while_chasers_and_brutes_stay_fearless()
     {
         using RidersHost.Session host = RidersHost.Create();

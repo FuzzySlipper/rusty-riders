@@ -18,13 +18,15 @@ internal sealed class EnemyView : IDisposable
 {
     private const string ArtRoot = "art";
     private const ulong FirstObjectId = 4_000_000;
+    private const ulong FirstAlertObjectId = 4_500_000; // overhead warning marker during Awareness.Uneasy (shots start at 4_900_000)
     // How fast an enemy must move for its walk to play (m/s), the crossfade between looping clips (s), and the share of
     // the attack clip after the strike that belongs to the commit (the rest is recovery).
-    private const float Walking = .3f, Fade = .18f, CommitShare = .25f;
+    private const float Walking = .3f, Fade = .18f, CommitShare = .25f, UneasyIdleSpeed = 1.6f;
 
     private readonly IEngineContext engine;
     private readonly Dictionary<string, (RenderResource Model, float Scale)> models = [];
     private readonly Dictionary<string, (Appearance Normal, Appearance Uneasy, Appearance Windup)> boxes = [];
+    private readonly Appearance uneasyMarker;
     private readonly Dictionary<ActorId, Body> bodies = [];
     private readonly List<Body> retired = [];
     private readonly List<string> problems = [];
@@ -32,6 +34,7 @@ internal sealed class EnemyView : IDisposable
     internal EnemyView(IEngineContext engine, EnemyCatalog catalog)
     {
         this.engine = engine;
+        uneasyMarker = engine.Graphics.CreatePrimitive(new PrimitiveAppearanceRequest(PrimitiveGeometry.Cube, false, new Color(1f, 0.72f, 0.14f, 1f)));
         foreach (EnemyKind kind in catalog.Kinds)
         {
             float[] uneasyRgb =
@@ -63,6 +66,9 @@ internal sealed class EnemyView : IDisposable
 
     internal IReadOnlyList<string> Problems => problems;
 
+    /// <summary>Published object id for an enemy's overhead <see cref="Awareness.Uneasy"/> warning marker.</summary>
+    internal static ulong AlertObjectId(ActorId actorId) => FirstAlertObjectId + actorId.Value;
+
     /// <summary>The living enemies and the fallen as they stand now; bodies of enemies gone from both are retired for disposal after the snapshot publishes.</summary>
     internal IEnumerable<AppearanceFact> Facts(IReadOnlyList<Enemy> living, IReadOnlyList<Enemy> fallen)
     {
@@ -85,6 +91,19 @@ internal sealed class EnemyView : IDisposable
                 bool windingUp = enemy.Doing.Is is DoingIs.Warning or DoingIs.Committed;
                 Appearance box = windingUp ? windup : enemy.Awareness == Awareness.Uneasy ? uneasy : normal;
                 facts.Add(new AppearanceFact(id, false, 0, enemy.Transform, box, true, RenderLayer.Scene));
+            }
+
+            // Visible uneasy warning cue above both modelled and boxed residents before full combat awareness (Knows).
+            if (enemy.Alive && enemy.Awareness == Awareness.Uneasy)
+            {
+                float share = Math.Clamp(enemy.AwarenessShare, 0f, 1f);
+                float size = 0.16f + 0.12f * share;
+                Vector3 at = enemy.Feet + Vector3.UnitY * (enemy.Body.Height + 0.45f + 0.14f * share);
+                Quaternion spin = Quaternion.CreateFromAxisAngle(Vector3.UnitY, share * MathF.PI)
+                    * Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 4f)
+                    * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 4f);
+                facts.Add(new AppearanceFact(AlertObjectId(enemy.ActorId), false, 0, new Transform(at, spin, new Vector3(size)),
+                    uneasyMarker, true, RenderLayer.Scene));
             }
         }
         return facts;
@@ -127,7 +146,8 @@ internal sealed class EnemyView : IDisposable
             Vector3 velocity = enemy.Motion.ControlledVelocity;
             bool walking = new Vector2(velocity.X, velocity.Z).Length() > Walking;
             if (enemy.HurtFor > 0 || enemy.Doing.Is is DoingIs.Flinch or DoingIs.Stagger) Play(body, clips.Hit, AnimationLoopMode.Once);
-            else Play(body, walking ? clips.Walk : clips.Idle, AnimationLoopMode.Repeat);
+            else if (walking) Play(body, clips.Walk, AnimationLoopMode.Repeat);
+            else Play(body, clips.Idle, AnimationLoopMode.Repeat, enemy.Awareness == Awareness.Uneasy ? UneasyIdleSpeed : 1f);
         }
     }
 
@@ -147,6 +167,7 @@ internal sealed class EnemyView : IDisposable
     public void Dispose()
     {
         Clear();
+        uneasyMarker.Dispose();
         foreach ((RenderResource model, _) in models.Values) model.Dispose();
         foreach ((Appearance normal, Appearance uneasy, Appearance windup) in boxes.Values)
         {
@@ -165,11 +186,12 @@ internal sealed class EnemyView : IDisposable
         return body;
     }
 
-    private void Play(Body body, string clip, AnimationLoopMode loop)
+    private void Play(Body body, string clip, AnimationLoopMode loop, float speed = 1f)
     {
-        if (body.Clip == clip) return;
-        engine.Animation.SetPlayback(new(body.Instance!, AnimationPlaybackKind.Play, clip, loop, 1, 1, true, Fade, true, 0));
+        if (body.Clip == clip && MathF.Abs(body.Speed - speed) < 0.01f) return;
+        engine.Animation.SetPlayback(new(body.Instance!, AnimationPlaybackKind.Play, clip, loop, speed, 1, true, Fade, true, 0));
         body.Clip = clip;
+        body.Speed = speed;
     }
 
     private void Retire(ActorId id)
@@ -197,5 +219,6 @@ internal sealed class EnemyView : IDisposable
         internal float Scale { get; } = scale;
         internal AnimationInstance? Instance { get; set; }
         internal string? Clip { get; set; }
+        internal float Speed { get; set; } = 1f;
     }
 }

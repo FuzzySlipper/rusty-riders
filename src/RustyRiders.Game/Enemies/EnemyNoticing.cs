@@ -177,10 +177,8 @@ internal sealed class EnemyNoticing : INoticingRules, IKnowingRules
             return;
         }
 
-        Influencing.Sight(watcher, subject, metres, influences);
-        if (influences.All <= 0f) return;
-
-        if (enemy.Kind.FieldOfViewDegrees < 90f)
+        // Enforce every enemy kind's authored full field-of-view arc (e.g. ripper 140° -> ±70°, gunner/brute 120° -> ±60°).
+        if (enemy.Kind.FieldOfViewDegrees < 360f)
         {
             Vector3 way = (subject.Thing.Middle - watcher.From.Eyes) with { Y = 0f };
             Vector3 ahead = watcher.From.Forward with { Y = 0f };
@@ -188,13 +186,24 @@ internal sealed class EnemyNoticing : INoticingRules, IKnowingRules
             if (lengths >= 1e-4f)
             {
                 float cosine = Vector3.Dot(way, ahead) / lengths;
-                if (cosine < MathF.Cos(enemy.Kind.FieldOfViewDegrees * MathF.PI / 360f))
+                float halfArcRadians = enemy.Kind.FieldOfViewDegrees * (MathF.PI / 360f);
+                if (cosine < MathF.Cos(halfArcRadians))
                 {
-                    influences.Add("outside arc", 0f);
+                    influences.Add("outside field of view", 0f);
                     return;
                 }
+                float sharpRadians = MathF.Min(MathF.PI / 4f, halfArcRadians * 0.65f);
+                if (cosine < MathF.Cos(sharpRadians))
+                    influences.Add("in the corner of the eye", 1f / 3f);
             }
         }
+
+        Influencing.Distance(metres, influences);
+        Influencing.Size(subject, influences);
+        Influencing.Moving(subject, influences);
+        Influencing.Open(watcher, subject, influences);
+        influences.Add("dark", subject.Light);
+        if (influences.All <= 0f) return;
 
         float authoredSight = enemy.Kind.EffectiveNoticing.SightFactor;
         float sightFactor = authoredSight > 0f ? authoredSight : enemy.Kind.Sight / 20f;
