@@ -43,7 +43,7 @@ internal sealed class PlayerDebugCommands(PlayerVitals vitals, Walker walker, Ac
             return DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments,
                 $"Unknown damage kind '{kind}'. Kinds: {string.Join(", ", vitals.Stats.Mechanics.DamageKinds.Select(k => k.Id))}.");
         if (amount <= 0) return DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, "Amount must be positive.");
-        int taken = vitals.Stats.TakeDamage(new DamagePacket(amount, kind), ActorStats.HealthTrack);
+        int taken = vitals.Stats.TakeDamage(new DamagePacket(amount, kind), ActorStats.HealthTrack, "developer");
         publish();
         return DebugCommandResult.Success($"Took {taken} of {amount} {kind}; health {vitals.Health.ValueInt}.");
     }

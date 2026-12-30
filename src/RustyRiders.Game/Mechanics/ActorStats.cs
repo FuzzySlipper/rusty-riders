@@ -1,5 +1,7 @@
 using Rusty.Engine.Entities;
 using Rusty.Engine.Mechanics;
+using RustyRiders.Game.Actors;
+using RustyWorlds.Actors;
 
 namespace RustyRiders.Game.Mechanics;
 
@@ -22,6 +24,10 @@ internal sealed class ActorStats
     private readonly MechanicsDefinition mechanics;
     private readonly ActorStatBlock block;
     private readonly EntityId? owner;
+    private readonly (TrackDefinition Definition, Track Track)[] regeneratingTracks;
+    private readonly float[] regenerationOwed;
+    private IHealthHarm? healthHarm;
+    private ActorId healthTarget;
 
     internal ActorStats(MechanicsDefinition mechanics, ActorStatBlock block, EntityId? owner)
     {
@@ -35,63 +41,101 @@ internal sealed class ActorStats
         foreach (DamageKindDefinition k in mechanics.DamageKinds)
             Stats.AddStat(ResistanceOf(k.Id), new Stat(block.Resistances.GetValueOrDefault(k.Id), k.MinimumResistance, k.MaximumResistance));
         RefreshDerived();
+        List<(TrackDefinition, Track)> regen = [];
         foreach (TrackDefinition t in mechanics.Tracks)
         {
             Stat maximum = Stats.GetStat(StatOf(t.Maximum));
-            Stats.AddTrack(TrackOf(t.Id), new Track(maximum, InitialOf(t, maximum), quantum: WholePoints));
+            Track track = new(maximum, InitialOf(t, maximum), quantum: WholePoints);
+            Stats.AddTrack(TrackOf(t.Id), track);
+            if (t.Regeneration > 0) regen.Add((t, track));
         }
+        Health = Stats.GetTrack(TrackOf(HealthTrack));
+        regeneratingTracks = [.. regen];
+        regenerationOwed = new float[regeneratingTracks.Length];
         Effects = new(mechanics, this, owner);
     }
 
     internal StatsComponent Stats { get; } = new();
     internal ActorEffects Effects { get; }
     internal MechanicsDefinition Mechanics => mechanics;
+    internal Track Health { get; }
     /// <summary>The factor this actor's movement is scaled by.</summary>
     internal float Pace => (float)Stat(PaceStat).Value;
+
+    /// <summary>Binds health-track damage and healing to the active <see cref="LevelRoster"/>'s <see cref="Harm"/>.</summary>
+    internal void BindHealth(IHealthHarm sink, ActorId target)
+    {
+        healthHarm = sink;
+        healthTarget = target;
+    }
+
+    /// <summary>Detaches health routing when the owning <see cref="LevelRoster"/> unmakes or disposes.</summary>
+    internal void UnbindHealth(IHealthHarm sink)
+    {
+        if (!ReferenceEquals(healthHarm, sink)) return;
+        healthHarm = null;
+        healthTarget = ActorId.Nobody;
+    }
 
     internal Stat Stat(string id) => Stats.GetStat(StatOf(id));
     internal Track Track(string id) => Stats.GetTrack(TrackOf(id));
     internal double Resistance(string kind) => Stats.GetStat(ResistanceOf(kind)).Value;
     internal StatEvaluation Explain(string id) => Stat(id).Explain();
 
-    // Regeneration owed but not yet a whole point, per track; a fraction of a point, not saved.
-    private readonly Dictionary<string, float> owed = new(StringComparer.Ordinal);
-
-    /// <summary>Recovers each regenerating track by world seconds, a whole point at a time.</summary>
+    /// <summary>Recovers each regenerating track by world seconds, a whole point at a time, without allocating.</summary>
     internal void Regenerate(float seconds)
     {
-        foreach (TrackDefinition t in mechanics.Tracks)
+        for (int i = 0; i < regeneratingTracks.Length; i++)
         {
-            if (t.Regeneration <= 0) continue;
-            Track track = Track(t.Id);
-            if (track.Value >= track.MaximumValue) { owed.Remove(t.Id); continue; }
-            float due = owed.GetValueOrDefault(t.Id) + t.Regeneration * seconds;
+            (TrackDefinition t, Track track) = regeneratingTracks[i];
+            if (track.Value >= track.MaximumValue) { regenerationOwed[i] = 0f; continue; }
+            float due = regenerationOwed[i] + t.Regeneration * seconds;
             int whole = (int)due;
-            if (whole > 0) track.Restore(whole);
-            owed[t.Id] = due - whole;
+            if (whole > 0)
+            {
+                if (t.Id == HealthTrack && healthHarm is not null)
+                    healthHarm.Heal(healthTarget, whole, "regeneration", null);
+                else
+                    track.Restore(whole);
+            }
+            regenerationOwed[i] = due - whole;
         }
     }
 
+    /// <summary>Restores points to a track, routing health restores through <see cref="Harm.Heal"/> when bound.</summary>
+    internal double Restore(string track, double amount, string cause = "restore", ActorId? by = null)
+    {
+        if (amount <= 0) return 0;
+        if (track == HealthTrack && healthHarm is not null)
+            return healthHarm.Heal(healthTarget, amount, cause, by);
+        return Track(track).Restore(amount);
+    }
+
     /// <summary>Lands damage on a track after this actor's resistance to its kind; returns what was taken.</summary>
-    internal int TakeDamage(DamagePacket packet, string track) => Apply(Resist(packet), packet.Kind, track);
+    internal int TakeDamage(DamagePacket packet, string track, string cause = "damage", ActorId? by = null) =>
+        Apply(Resist(packet), packet.Kind, track, cause: cause, by: by);
 
     /// <summary>What a packet comes to after this actor's resistance to its kind.</summary>
     internal float Resist(DamagePacket packet) => Math.Max(0, packet.Amount * (float)(1 - Resistance(packet.Kind)));
 
     /// <summary>
     /// Applies damage already resisted: wards against its kind take their share, then the track, never below empty. When it
-    /// would take the last point, <paramref name="defeating"/> may name health to keep. Returns what was taken.
+    /// would take the last point, <paramref name="defeating"/> may name health to keep. Health losses route through
+    /// <see cref="Harm.Hurt"/> when bound. Returns what was taken.
     /// </summary>
-    internal int Apply(float amount, string kind, string track, Func<int>? defeating = null)
+    internal int Apply(float amount, string kind, string track, Func<int>? defeating = null, string cause = "hit", ActorId? by = null)
     {
         int landed = (int)Math.Round(amount, MidpointRounding.AwayFromZero);
         if (landed <= 0) return 0;
-        Track health = Track(track);
+        Track target = track == HealthTrack ? Health : Track(track);
         landed = Effects.Absorb(kind, landed);
-        int applied = Math.Clamp(landed, 0, health.ValueInt);
-        if (applied > 0 && applied >= health.ValueInt && defeating?.Invoke() is int keep and > 0)
-            applied = Math.Max(0, health.ValueInt - keep);
-        health.Spend(applied);
+        int applied = Math.Clamp(landed, 0, target.ValueInt);
+        if (applied > 0 && applied >= target.ValueInt && defeating?.Invoke() is int keep and > 0)
+            applied = Math.Max(0, target.ValueInt - keep);
+        if (applied <= 0) return 0;
+        if (track == HealthTrack && healthHarm is not null)
+            return (int)Math.Round(healthHarm.Hurt(healthTarget, applied, cause, by), MidpointRounding.AwayFromZero);
+        target.Spend(applied);
         return applied;
     }
 
@@ -139,6 +183,7 @@ internal sealed class ActorStats
     internal void Reset()
     {
         Effects.Clear();
+        Array.Clear(regenerationOwed);
         foreach (AttributeDefinition a in mechanics.Attributes) Stats.GetStat(StatOf(a.Id)).BaseValue = block.Attributes[a.Id];
         foreach (DerivedStatDefinition d in mechanics.Derived) Stats.GetStat(StatOf(d.Id)).BaseValue = BaseOf(d);
         RefreshDerived();

@@ -4,6 +4,7 @@ using Rusty.Engine.Mechanics;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Mechanics;
+using RustyWorlds.Actors;
 using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Enemies;
@@ -12,8 +13,9 @@ namespace RustyRiders.Game.Enemies;
 internal enum EnemyRole { Resident, Chaser, Wanderer }
 
 /// <summary>
-/// One enemy's live state: its kind, stats and action timing, its body (a capsule stepped by the Engine character
-/// controller), the way it faces, whether it knows where the player is, and its RustyWorlds walking/pursuit state.
+/// One enemy's live state: its <see cref="ActorId"/> in the active <see cref="Actors.LevelRoster"/>, its kind, stats and
+/// action timing, its body (a capsule stepped by the Engine character controller), the way it faces, whether it knows
+/// where the player is, and its RustyWorlds walking/pursuit state.
 /// </summary>
 internal sealed class Enemy : IActionActor, INamed
 {
@@ -25,9 +27,9 @@ internal sealed class Enemy : IActionActor, INamed
     /// <summary>Pursuit memory owned by this enemy and advanced in place by <see cref="Pursuit.Step"/>.</summary>
     internal PursuitMemory Pursuit;
 
-    internal Enemy(ulong entity, EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, EnemyRole role, BodySize body)
+    internal Enemy(ActorId actorId, EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, EnemyRole role, BodySize body)
     {
-        Entity = entity;
+        ActorId = actorId;
         Kind = kind;
         Role = role;
         Body = body;
@@ -35,7 +37,7 @@ internal sealed class Enemy : IActionActor, INamed
         Centre = feet + Vector3.UnitY * half.Y;
         Aware = role == EnemyRole.Chaser;
         Stats = new ActorStats(mechanics, kind.Stats, null);
-        health = Stats.Track(ActorStats.HealthTrack);
+        health = Stats.Health;
         pace = Stats.Stat(ActorStats.PaceStat);
         actionTime = Stats.Stat(ActorStats.ActionTimeStat);
     }
@@ -62,7 +64,10 @@ internal sealed class Enemy : IActionActor, INamed
     internal WalkKind WalkKind { get; set; }
     /// <summary>The melee turn last assigned by <see cref="MeleeCircle"/>, if any.</summary>
     internal MeleeTurnKind? MeleeTurn { get; set; }
-    internal int LastHealth { get; set; } = int.MaxValue;
+    /// <summary>Set by <see cref="IHarmRules.Hurt"/> and consumed by sensing so residents react to hits without polling health.</summary>
+    internal bool HurtSinceSense { get; set; }
+    /// <summary>Set once by <see cref="IHarmRules.FateChanged"/> when the enemy dies.</summary>
+    internal bool Dead { get; set; }
     /// <summary>World seconds left of the flinch after it was hurt (its hit clip plays meanwhile).</summary>
     internal float HurtFor { get; set; }
     internal Vector3 Feet => Centre - Vector3.UnitY * half.Y;
@@ -72,11 +77,12 @@ internal sealed class Enemy : IActionActor, INamed
 
     public string Name => Kind.Name;
     public ActorStats Stats { get; }
-    public ulong Entity { get; }
+    public ActorId ActorId { get; }
+    public ulong Entity => ActorId.Value;
     public Vector3 Position => Centre;
     public Vector3 Eye => Feet + Vector3.UnitY * (half.Y * 1.7f);
     public SpatialEntityCollider Hitbox => new(Entity, Centre - half, Centre + half, CombatGroups.Target, uint.MaxValue, true, false, false);
-    public bool Alive => health.ValueInt > 0;
+    public bool Alive => !Dead && health.ValueInt > 0;
     public IEnumerable<ActiveContribution> Contributions => Stats.Effects.HitContributions;
     public IEnumerable<string> HitEffects => [];
     internal Transform Transform => new(Centre, Quaternion.CreateFromAxisAngle(Vector3.UnitY, -Yaw), half * 2);

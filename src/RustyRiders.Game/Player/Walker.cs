@@ -2,6 +2,7 @@ using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.FirstPerson;
 using Rusty.Engine.Input;
+using RustyRiders.Game.Actors;
 using RustyRiders.Game.Input;
 using RustyWorlds.Actors;
 using RustyWorlds.Between;
@@ -37,6 +38,7 @@ internal sealed class Walker : IDisposable
     private readonly Camera camera;
     private readonly HeadBob bob;
     private IWalkScene scene;
+    private LevelRoster? actors;
     private Barriers barriers;
     private WalkGround ground;
     private ulong commandSequence;
@@ -115,6 +117,7 @@ internal sealed class Walker : IDisposable
     internal BodyRecovery Recovery => recovery;
     internal MoveStep LastStep { get; private set; }
     internal RecoveryReport? LastRecovery { get; private set; }
+    internal Barriers Barriers => barriers;
 
     /// <summary>Free flight via <see cref="FlyingView"/>: converted meshes do not collide, so walking cannot climb them.</summary>
     internal bool Flying => flying.IsUp;
@@ -207,7 +210,10 @@ internal sealed class Walker : IDisposable
             return frame;
         }
         if (frame.Focus == ControlFocus.World)
+        {
             view.ApplyLook(Input, in frame, frame.IntervalConsumed, moving: frame.WorldMovement != Vector2.Zero);
+            SyncActors();
+        }
         return frame;
     }
 
@@ -293,6 +299,7 @@ internal sealed class Walker : IDisposable
                 stepLandedSpeed = null;
                 bob.Reset();
                 view.Cut();
+                SyncActors();
             }
             return;
         }
@@ -308,6 +315,7 @@ internal sealed class Walker : IDisposable
             stepLandedSpeed = MathF.Max(stepLandedSpeed ?? 0f, LastStep.LandingSpeed);
 
         recovery.NoteHealthy(new Spot(ScenePlace, Feet, view.Look.YawRadians), BodySize, Motion.Stance, Motion.Grounded);
+        SyncActors();
     }
 
     /// <summary>Moves the head bob on by an update's host seconds using deliberate <see cref="MoveStep"/> travel and landings.</summary>
@@ -334,11 +342,25 @@ internal sealed class Walker : IDisposable
         stepLandedSpeed = null;
     }
 
+    /// <summary>Binds the active scene's <see cref="LevelRoster"/> so player transforms stay synced and <see cref="Barriers"/> is shared.</summary>
+    internal void BindActors(LevelRoster? levelActors)
+    {
+        actors = levelActors;
+        if (levelActors is not null && ReferenceEquals(levelActors.Session, scene.Session))
+        {
+            barriers = levelActors.Barriers;
+            ground = new WalkGround(barriers);
+            SyncActors();
+        }
+    }
+
     /// <summary>Moves the walker into another scene's collision, at that scene's spawn, clearing recovery history.</summary>
-    internal void Enter(IWalkScene next)
+    internal void Enter(IWalkScene next, Barriers? sharedBarriers = null)
     {
         scene = next;
-        barriers = new Barriers(engine.Spatial, scene.Session);
+        if (actors is not null && !ReferenceEquals(actors.Session, next.Session))
+            actors = null;
+        barriers = sharedBarriers ?? new Barriers(engine.Spatial, scene.Session);
         ground = new WalkGround(barriers);
         Reset();
     }
@@ -361,6 +383,7 @@ internal sealed class Walker : IDisposable
         LastRecovery = null;
         LastStep = default;
         Stood();
+        SyncActors();
     }
 
     /// <summary>The walker yaw that faces from one point to another (positive yaw turns right; 0 faces -Z).</summary>
@@ -380,6 +403,7 @@ internal sealed class Walker : IDisposable
         stick.Reset(Input);
         Input.Controls.DropAll();
         Stood();
+        SyncActors();
     }
 
     /// <summary>Releases held movement/stance inputs cleanly without moving the body.</summary>
@@ -426,6 +450,8 @@ internal sealed class Walker : IDisposable
         stepLandedSpeed = null;
         bob.Reset();
     }
+
+    private void SyncActors() => actors?.SyncPlayer(Feet, view.Look.YawRadians, BodySize);
 
     private static Vector3 SpotToScene(Spot spot) => spot.Feet;
     private static Spot SceneToSpot(Vector3 feet) => new(ScenePlace, feet, 0f);

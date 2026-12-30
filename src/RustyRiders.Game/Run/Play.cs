@@ -2,9 +2,11 @@ using System.Numerics;
 using System.Text.Json;
 using Rusty.Engine;
 using Rusty.Engine.Input;
+using RustyRiders.Game.Actors;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Content;
 using RustyRiders.Game.Enemies;
+using RustyRiders.Game.Gallery;
 using RustyRiders.Game.Items;
 using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
@@ -23,13 +25,16 @@ internal sealed class Play : IDisposable
 {
     private const float UseDue = 1e-4f;
 
+    private readonly IEngineContext engine;
     private readonly Walker walker;
     private readonly MechanicsDefinition mechanics;
+    private LevelRoster? actors;
     private RangeScene? range;
     private float useRemaining;
 
     internal Play(IEngineContext engine, Walker walker, float bodyRadius)
     {
+        this.engine = engine;
         this.walker = walker;
         mechanics = MechanicsDefinition.Load(engine);
         Vitals = new PlayerVitals(mechanics, ActorStatFile.Load(engine, PlayerVitals.Path, mechanics));
@@ -53,6 +58,8 @@ internal sealed class Play : IDisposable
     internal Pickups Pickups { get; }
     internal LootTables Loot { get; }
     internal ItemCatalog Items { get; }
+    internal LevelRoster? Actors => actors;
+    internal bool Defeated => actors?.PlayerDefeated == true || Vitals.Defeated;
     internal MechanicsDefinition Mechanics => mechanics;
     internal MechanicsMessages MechanicsText => mechanics.Text;
     /// <summary>Whether a timed non-weapon use (opening a cache or consuming an item) is under way.</summary>
@@ -65,21 +72,35 @@ internal sealed class Play : IDisposable
     /// <summary>Records the latest refusal (or clears it on an accepted action).</summary>
     internal void RecordRefusal(Refusal? refusal) => LastRefusal = refusal;
 
-    /// <summary>Takes up a scene: a level's chase and caches, the combat range's wanderers and physics clutter, or the gallery.</summary>
+    /// <summary>Takes up a scene: disposes the previous per-level roster, builds a fresh one, and populates level, range or gallery.</summary>
     internal void Enter(IWalkScene scene, string tileset, int seed, int depth, float rewardMultiplier)
     {
         useRemaining = 0f;
         LastRefusal = null;
-        Combat.Enter(scene.Session);
+        DisposeActors();
+
+        string place = scene switch
+        {
+            RangeScene => LevelRoster.RangePlace,
+            GalleryScene => LevelRoster.GalleryPlace,
+            _ => LevelRoster.LevelPlace,
+        };
+        actors = new LevelRoster(place, engine.Spatial, scene.Session, Vitals,
+            scene.SpawnFeet, scene.SpawnYawDegrees * MathF.PI / 180f, walker.BodySize);
+        walker.BindActors(actors);
+        Combat.Enter(actors);
+
         if (scene is LevelScene level)
         {
             range = null;
+            Enemies.Attach(actors);
             Enemies.Enter(level, depth, seed);
             Pickups.Enter(level.Points.Caches, tileset, seed, rewardMultiplier);
         }
         else if (scene is RangeScene rangeScene)
         {
             range = rangeScene;
+            Enemies.Attach(actors, rangeScene.SetTargetCount);
             Enemies.EnterRange(rangeScene.Session, rangeScene.Definition.ToWanderArea(), seed);
             rangeScene.SetTargetCount(Enemies.AliveCount);
             Pickups.Leave();
@@ -88,16 +109,18 @@ internal sealed class Play : IDisposable
         else
         {
             range = null;
+            Enemies.Attach(actors);
             Enemies.Leave();
             Pickups.Leave();
         }
     }
 
-    /// <summary>The player as they start a run: whole, with the kit.</summary>
+    /// <summary>The player as they start a run: disposes the current per-level roster and returns vitals and kit to whole.</summary>
     internal void ResetPlayer()
     {
         useRemaining = 0f;
         LastRefusal = null;
+        DisposeActors();
         Vitals.Reset();
         Inventory.Reset();
         Combat.Reset();
@@ -230,7 +253,7 @@ internal sealed class Play : IDisposable
         return notice;
     }
 
-    /// <summary>One world step: effects, enemies, range physics, the player's action and shots, then the body. Returns whether the player fell.</summary>
+    /// <summary>One world step: awake effects, enemies, range physics, the player's action and shots, the body, then roster settle. Returns whether the player fell.</summary>
     internal bool Step(float seconds, FpsInputFrame frame, bool jump)
     {
         if (useRemaining > 0f)
@@ -238,20 +261,30 @@ internal sealed class Play : IDisposable
             useRemaining -= seconds;
             if (useRemaining <= UseDue) useRemaining = 0f;
         }
-        Vitals.Step(seconds);
-        Enemies.Step(seconds, Combat.Actor);
+        if (actors is not null)
+        {
+            actors.SyncPlayer(walker.Feet, walker.LookState.YawRadians, walker.BodySize);
+            actors.AdvanceEffects(seconds);
+            actors.CheckVitals();
+        }
+        else
+        {
+            Vitals.Step(seconds);
+        }
+        Enemies.Step(seconds, Combat.Actor, advanceEffects: actors is null);
         if (range is { } r)
         {
-            Combat.Step(seconds, [.. Enemies.Living, .. r.Props.Targets]);
+            Combat.Step(seconds, [.. Enemies.Living, .. r.Props.Targets], advanceEffects: actors is null);
             r.Step(seconds);
             r.SetTargetCount(Enemies.AliveCount);
         }
         else
         {
-            Combat.Step(seconds, Enemies.Living);
+            Combat.Step(seconds, Enemies.Living, advanceEffects: actors is null);
         }
         walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet));
-        return Vitals.Defeated;
+        actors?.FinishStep(seconds);
+        return Defeated;
     }
 
     /// <summary>After the update's steps: fallen enemies drop their loot and walk-over items are taken.</summary>
@@ -265,8 +298,19 @@ internal sealed class Play : IDisposable
 
     public void Dispose()
     {
+        DisposeActors();
         Combat.Dispose();
         Enemies.Dispose();
         Pickups.Dispose();
+    }
+
+    private void DisposeActors()
+    {
+        walker.BindActors(null);
+        Combat.Detach();
+        Enemies.Leave();
+        Enemies.Attach(null);
+        actors?.Dispose();
+        actors = null;
     }
 }

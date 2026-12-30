@@ -1,5 +1,6 @@
 using Rusty.Engine.Entities;
 using Rusty.Engine.Mechanics;
+using RustyWorlds.Actors;
 using EngineEffectDefinition = Rusty.Engine.Mechanics.EffectDefinition;
 
 namespace RustyRiders.Game.Mechanics;
@@ -23,6 +24,8 @@ internal sealed class LiveEffect(EffectDefinition definition, EffectInstanceId i
     internal int WardLeft { get; set; }
     /// <summary>Where it came from (the user, or an area's centre): what a knockback drives away from.</summary>
     internal System.Numerics.Vector3 Origin { get; set; }
+    /// <summary>Who applied this effect, if an actor in the current <see cref="Actors.LevelRoster"/>.</summary>
+    internal ActorId? By { get; set; }
     /// <summary>The Engine stat sources its stacks activated; they leave the stats when it ends.</summary>
     internal StatSource[] Sources { get; set; } = [];
 }
@@ -41,6 +44,9 @@ internal sealed class ActorEffects
     private readonly EntityId? owner;
     private readonly Dictionary<string, EngineEffectDefinition> engineDefinitions;
     private readonly Dictionary<EffectInstanceId, LiveEffect> live = [];
+    private readonly List<LiveEffect> ordered = [];
+    private readonly List<LiveEffect> advancing = [];
+    private readonly List<LiveEffect> absorbing = [];
     private EffectsComponent component;
     private ulong next;
 
@@ -60,35 +66,56 @@ internal sealed class ActorEffects
     }
 
     /// <summary>Active effects in admission order.</summary>
-    internal IReadOnlyList<LiveEffect> Active => live.Values.OrderBy(e => e.Instance.Value, StringComparer.Ordinal).ToArray();
+    internal IReadOnlyList<LiveEffect> Active => ordered;
     /// <summary>Whether a stun holds its bearer: no movement and no action.</summary>
-    internal bool Stunned => live.Values.Any(e => e.Definition.Stun is not null);
+    internal bool Stunned
+    {
+        get
+        {
+            for (int i = 0; i < ordered.Count; i++)
+                if (ordered[i].Definition.Stun is not null) return true;
+            return false;
+        }
+    }
     /// <summary>A knockback in force, if any: the most recent one moves its bearer.</summary>
-    internal LiveEffect? Knockback => Active.LastOrDefault(e => e.Definition.Knockback is not null);
+    internal LiveEffect? Knockback
+    {
+        get
+        {
+            for (int i = ordered.Count - 1; i >= 0; i--)
+                if (ordered[i].Definition.Knockback is not null) return ordered[i];
+            return null;
+        }
+    }
 
     /// <summary>The velocity a knockback in force drives a body at <paramref name="feet"/> with, away from its origin across the ground.</summary>
     internal System.Numerics.Vector3 KnockbackVelocity(System.Numerics.Vector3 feet)
     {
-        if (Knockback is not { } effect) return System.Numerics.Vector3.Zero;
+        if (ordered.Count == 0 || Knockback is not { } effect) return System.Numerics.Vector3.Zero;
         System.Numerics.Vector3 away = feet - effect.Origin with { Y = feet.Y };
         return away.LengthSquared() < 1e-6f ? System.Numerics.Vector3.Zero
             : System.Numerics.Vector3.Normalize(away) * effect.Definition.Knockback!.Speed;
     }
     /// <summary>The hit contributions guards in force bring; a defeating one ends its effect when used.</summary>
-    internal IEnumerable<ActiveContribution> HitContributions => Active.Where(e => e.Definition.Guard is not null)
-        .Select(e => new ActiveContribution(e.Definition.Guard!, () => End(e, EffectEnd.Spent)));
+    internal IEnumerable<ActiveContribution> HitContributions => ordered.Count == 0 ? []
+        : ordered.Where(e => e.Definition.Guard is not null)
+            .Select(e => new ActiveContribution(e.Definition.Guard!, () => End(e, EffectEnd.Spent)));
 
     /// <summary>The Engine stat sources every active effect holds, for the stats to evaluate.</summary>
-    internal IEnumerable<StatSource> Sources => live.Values.SelectMany(e => e.Sources);
+    internal IEnumerable<StatSource> Sources => ordered.Count == 0 ? [] : ordered.SelectMany(e => e.Sources);
 
     /// <summary>
     /// Applies an effect from a source under its stacking rule. Returns the live effect, or null when an independent
     /// effect's group already holds as many instances as it allows.
     /// </summary>
-    internal LiveEffect? Apply(EffectDefinition definition, string source, System.Numerics.Vector3 origin = default)
+    internal LiveEffect? Apply(EffectDefinition definition, string source, System.Numerics.Vector3 origin = default, ActorId? by = null)
     {
         LiveEffect? applied = ApplyByRule(definition, source);
-        if (applied is not null) applied.Origin = origin;
+        if (applied is not null)
+        {
+            applied.Origin = origin;
+            applied.By = by;
+        }
         return applied;
     }
 
@@ -130,10 +157,13 @@ internal sealed class ActorEffects
     /// </summary>
     internal bool Advance(float seconds)
     {
-        if (seconds <= 0) return false;
+        if (seconds <= 0 || ordered.Count == 0) return false;
         bool changed = false;
-        foreach (LiveEffect effect in Active)
+        advancing.Clear();
+        advancing.AddRange(ordered);
+        for (int i = 0; i < advancing.Count; i++)
         {
+            LiveEffect effect = advancing[i];
             if (!live.ContainsKey(effect.Instance)) continue;
             float interval = effect.Definition.Interval;
             if (interval > 0)
@@ -149,20 +179,26 @@ internal sealed class ActorEffects
             effect.Remaining -= seconds;
             if (effect.Remaining <= Due) End(effect, EffectEnd.Expired);
         }
+        advancing.Clear();
         return changed;
     }
 
     /// <summary>Lets wards against this kind take what they can of a hit; returns what is left to land.</summary>
     internal int Absorb(string damageKind, int amount)
     {
-        foreach (LiveEffect ward in Active.Where(e => e.Definition.Ward is { } w && w.DamageKinds.Contains(damageKind)))
+        if (ordered.Count == 0 || amount <= 0) return amount;
+        absorbing.Clear();
+        absorbing.AddRange(ordered);
+        for (int i = 0; i < absorbing.Count && amount > 0; i++)
         {
-            if (amount <= 0) break;
+            LiveEffect ward = absorbing[i];
+            if (ward.Definition.Ward is not { } w || !w.DamageKinds.Contains(damageKind) || !live.ContainsKey(ward.Instance)) continue;
             int taken = Math.Min(ward.WardLeft, amount);
             ward.WardLeft -= taken;
             amount -= taken;
             if (ward.WardLeft == 0) End(ward, EffectEnd.Spent);
         }
+        absorbing.Clear();
         return amount;
     }
 
@@ -174,6 +210,9 @@ internal sealed class ActorEffects
     {
         component = new(owner);
         live.Clear();
+        ordered.Clear();
+        advancing.Clear();
+        absorbing.Clear();
         next = 0;
         stats.ApplyEffectSources();
     }
@@ -181,9 +220,9 @@ internal sealed class ActorEffects
     private bool Tick(LiveEffect effect)
     {
         if (effect.Definition.Restore is { } restore)
-            return stats.Track(restore.Track).Restore(restore.Amount * effect.Stacks) > 0;
+            return stats.Restore(restore.Track, restore.Amount * effect.Stacks, $"effect.{effect.Definition.Id}", effect.By) > 0;
         if (effect.Definition.Damage is { } damage)
-            return stats.TakeDamage(new(damage.Amount * effect.Stacks, damage.DamageKind), ActorStats.HealthTrack) > 0;
+            return stats.TakeDamage(new(damage.Amount * effect.Stacks, damage.DamageKind), ActorStats.HealthTrack, $"effect.{effect.Definition.Id}", effect.By) > 0;
         return false;
     }
 
@@ -205,6 +244,9 @@ internal sealed class ActorEffects
     {
         foreach (ActiveEffect removed in receipt.Removed) live.Remove(removed.Instance);
         if (current is not null) live[current.Instance] = current;
+        ordered.Clear();
+        ordered.AddRange(live.Values);
+        ordered.Sort(static (a, b) => string.CompareOrdinal(a.Instance.Value, b.Instance.Value));
         stats.ApplyEffectSources();
     }
 

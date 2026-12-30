@@ -2,6 +2,7 @@ using System.Numerics;
 using Rusty.Engine;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Content;
+using RustyWorlds.Actors;
 
 namespace RustyRiders.Game.Enemies;
 
@@ -23,7 +24,7 @@ internal sealed class EnemyView : IDisposable
     private readonly IEngineContext engine;
     private readonly Dictionary<string, (RenderResource Model, float Scale)> models = [];
     private readonly Dictionary<string, (Appearance Normal, Appearance Windup)> boxes = [];
-    private readonly Dictionary<ulong, Body> bodies = [];
+    private readonly Dictionary<ActorId, Body> bodies = [];
     private readonly List<Body> retired = [];
     private readonly List<string> problems = [];
 
@@ -58,12 +59,12 @@ internal sealed class EnemyView : IDisposable
     /// <summary>The living enemies and the fallen as they stand now; bodies of enemies gone from both are retired for disposal after the snapshot publishes.</summary>
     internal IEnumerable<AppearanceFact> Facts(IReadOnlyList<Enemy> living, IReadOnlyList<Enemy> fallen)
     {
-        HashSet<ulong> present = [.. living.Select(e => e.Entity), .. fallen.Select(e => e.Entity)];
-        foreach (ulong gone in bodies.Keys.Where(id => !present.Contains(id)).ToArray()) Retire(gone);
+        HashSet<ActorId> present = [.. living.Select(e => e.ActorId), .. fallen.Select(e => e.ActorId)];
+        foreach (ActorId gone in bodies.Keys.Where(id => !present.Contains(id)).ToArray()) Retire(gone);
         List<AppearanceFact> facts = [];
         foreach (Enemy enemy in living.Concat(fallen))
         {
-            ulong id = FirstObjectId + enemy.Entity;
+            ulong id = FirstObjectId + enemy.ActorId.Value;
             if (Model(enemy) is { } body)
             {
                 EnemyModel look = enemy.Kind.Look.Model!;
@@ -85,8 +86,8 @@ internal sealed class EnemyView : IDisposable
         FlushRetired();
         foreach (Enemy enemy in living.Concat(fallen))
         {
-            if (!bodies.TryGetValue(enemy.Entity, out Body? body)) continue;
-            body.Instance ??= engine.Animation.CreateInstance(new(body.Appearance, FirstObjectId + enemy.Entity));
+            if (!bodies.TryGetValue(enemy.ActorId, out Body? body)) continue;
+            body.Instance ??= engine.Animation.CreateInstance(new(body.Appearance, FirstObjectId + enemy.ActorId.Value));
             EnemyModel look = enemy.Kind.Look.Model!;
             EnemyClips clips = look.Clips;
             if (!enemy.Alive)
@@ -120,14 +121,14 @@ internal sealed class EnemyView : IDisposable
     /// <summary>Releases every body (a level ends after an empty snapshot was published).</summary>
     internal void Clear()
     {
-        foreach (ulong id in bodies.Keys.ToArray()) Retire(id);
+        foreach (ActorId id in bodies.Keys.ToArray()) Retire(id);
         FlushRetired();
     }
 
     /// <summary>Retires every live body for safe disposal after the next snapshot drops them (mid-scene respawn).</summary>
     internal void RetireAll()
     {
-        foreach (ulong id in bodies.Keys.ToArray()) Retire(id);
+        foreach (ActorId id in bodies.Keys.ToArray()) Retire(id);
     }
 
     public void Dispose()
@@ -143,10 +144,10 @@ internal sealed class EnemyView : IDisposable
 
     private Body? Model(Enemy enemy)
     {
-        if (bodies.TryGetValue(enemy.Entity, out Body? body)) return body;
+        if (bodies.TryGetValue(enemy.ActorId, out Body? body)) return body;
         if (!models.TryGetValue(enemy.Kind.Id, out var model)) return null;
         body = new Body(engine.Animation.CreateAnimatedMeshAppearance(new AnimatedMeshAppearanceRequest(model.Model)), model.Scale);
-        bodies[enemy.Entity] = body;
+        bodies[enemy.ActorId] = body;
         return body;
     }
 
@@ -157,7 +158,7 @@ internal sealed class EnemyView : IDisposable
         body.Clip = clip;
     }
 
-    private void Retire(ulong id)
+    private void Retire(ActorId id)
     {
         retired.Add(bodies[id]);
         bodies.Remove(id);

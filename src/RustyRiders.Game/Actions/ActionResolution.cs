@@ -1,6 +1,8 @@
 using System.Numerics;
-using RustyRiders.Game.Mechanics;
 using Rusty.Engine;
+using RustyRiders.Game.Mechanics;
+using RustyWorlds.Actors;
+using RustyWorlds.Between;
 
 namespace RustyRiders.Game.Actions;
 
@@ -8,6 +10,7 @@ namespace RustyRiders.Game.Actions;
 internal interface IActionActor
 {
     ActorStats Stats { get; }
+    ActorId ActorId => ActorId.Nobody;
     ulong Entity { get; }
     Vector3 Eye { get; }
     Vector3 Position { get; }
@@ -48,7 +51,7 @@ internal sealed class Projectile(ActionDefinition action, IActionActor user, Vec
 /// contributions, one ordered path. Projectiles fly, and melee sweeps turn, on the world seconds passed to <see cref="Step"/>.
 /// Melee hits are in ActionResolution.Melee.cs.
 /// </summary>
-internal sealed partial class ActionResolution(IEngineContext engine, SpatialSession session, MechanicsDefinition mechanics)
+internal sealed partial class ActionResolution(IEngineContext engine, SpatialSession session, MechanicsDefinition mechanics, Barriers? barriers = null)
 {
     // Every query sees every collider; bodies are offered explicitly as the entities each query may hit.
     private static readonly SpatialQueryFilter Everything = new(0, uint.MaxValue);
@@ -107,8 +110,10 @@ internal sealed partial class ActionResolution(IEngineContext engine, SpatialSes
     }
 
     /// <summary>Whether a straight line between two points meets no surface.</summary>
-    internal bool Clear(Vector3 from, Vector3 to) => !engine.Spatial.CastSegment(new(session, from, to, Everything,
-        ReadOnlyMemory<SpatialEntityCollider>.Empty, ReadOnlyMemory<ulong>.Empty, ReadOnlyMemory<SpatialEntityCollider>.Empty)).Present;
+    internal bool Clear(Vector3 from, Vector3 to) => barriers is not null
+        ? !barriers.Stops(Reaching.Look, from, to)
+        : !engine.Spatial.CastSegment(new(session, from, to, Everything,
+            ReadOnlyMemory<SpatialEntityCollider>.Empty, ReadOnlyMemory<ulong>.Empty, ReadOnlyMemory<SpatialEntityCollider>.Empty)).Present;
 
     /// <summary>
     /// Applies one hit in its stages, the user's outgoing contributions before the target's incoming ones at each: a hit
@@ -125,6 +130,7 @@ internal sealed partial class ActionResolution(IEngineContext engine, SpatialSes
             user.Contributions.Where(c => c.Contribution.Applies(stage, ContributionSide.Outgoing, kind))
                 .Concat(target.Contributions.Where(c => c.Contribution.Applies(stage, ContributionSide.Incoming, kind))).ToArray();
         if (action.Damage.Any(p => At(ContributionStage.Hit, p.Kind).Any(c => c.Contribution.Prevent))) return null;
+        ActorId? attacker = user.ActorId == ActorId.Nobody ? null : user.ActorId;
         int taken = 0;
         foreach (DamageDefinition packet in action.Damage)
         {
@@ -140,13 +146,13 @@ internal sealed partial class ActionResolution(IEngineContext engine, SpatialSes
                 ActiveContribution saving = defeating.MaxBy(c => c.Contribution.Retain)!;
                 saving.Spend?.Invoke();
                 return saving.Contribution.Retain;
-            });
+            }, cause: action.Id, by: attacker);
         }
         if (target.Alive)
         {
-            foreach (string effect in action.Effects) target.Stats.Effects.Apply(mechanics.Effect(effect)!, $"action.{action.Id}", origin ?? user.Position);
+            foreach (string effect in action.Effects) target.Stats.Effects.Apply(mechanics.Effect(effect)!, $"action.{action.Id}", origin ?? user.Position, attacker);
             if (action.Damage.Length > 0)
-                foreach (string effect in user.HitEffects) target.Stats.Effects.Apply(mechanics.Effect(effect)!, $"held.{effect}", origin ?? user.Position);
+                foreach (string effect in user.HitEffects) target.Stats.Effects.Apply(mechanics.Effect(effect)!, $"held.{effect}", origin ?? user.Position, attacker);
         }
         return taken;
     }

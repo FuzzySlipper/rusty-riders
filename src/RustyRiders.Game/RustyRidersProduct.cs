@@ -244,7 +244,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         }
         if (stepped == 0) input.Stepped(0);
 
-        if (!building && (fell || play.Vitals.Defeated)) Defeated(); // a hit can land while the world holds, as well as in a step
+        if (!building && (fell || play.Defeated)) Defeated(); // a hit can land while the world holds, as well as in a step
         play.Settle();
         if (stepped > 0) scenes.Current.Animate(worldSeconds);
         if (!building && scenes.Level is { } level && level.RiftAt(walker.Feet) is { } rift)
@@ -291,11 +291,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         if (disposed) return;
         openScreen = ActiveScreen.None;
         play.ResetPlayer();
-        walker.Reset();
-        moveMagnitude = 0f;
-        sprinting = false;
-        playTime.Stop();
-        input.Forget();
+        EnterScene();
         started = true;
         paused = false;
         SyncControlFocus();
@@ -544,14 +540,9 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
                         break;
                     case "restart":
                         if (!scenes.ShowingLevel)
-                        {
                             scenes.ReturnToLevel();
-                            EnterScene();
-                        }
                         play.ResetPlayer();
-                        walker.Reset();
-                        playTime.Stop();
-                        input.Forget();
+                        EnterScene();
                         LeaveMenu();
                         changed = true;
                         break;

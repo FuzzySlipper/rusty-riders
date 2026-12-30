@@ -50,11 +50,11 @@ internal sealed class Expedition : IDisposable
     /// <summary>How the last run ended, until the player moves.</summary>
     internal string Summary { get; private set; } = "";
 
-    /// <summary>Play takes up the current scene at this depth and reward, and the walker stands at its spawn.</summary>
+    /// <summary>The walker stands at the current scene's spawn and play takes up the scene at this depth and reward.</summary>
     internal void EnterScene()
     {
-        play.Enter(scenes.Current, scenes.Settings.Tileset, scenes.Seed, Depth, RewardMultiplier);
         walker.Enter(scenes.Current);
+        play.Enter(scenes.Current, scenes.Settings.Tileset, scenes.Seed, Depth, RewardMultiplier);
     }
 
     /// <summary>

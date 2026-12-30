@@ -140,7 +140,7 @@ internal sealed class Inventory
     private ItemDefinition UseStack(MechanicsDefinition mechanics, (ItemDefinition Item, int Count) ready)
     {
         ConsumableDefinition use = ready.Item.Consumable!;
-        if (use.Restore is { } restore) stats.Track(restore.Track).Restore(restore.Amount);
+        if (use.Restore is { } restore) stats.Restore(restore.Track, restore.Amount, $"item.{ready.Item.Id}");
         foreach (string effect in use.Effects ?? []) stats.Effects.Apply(mechanics.Effect(effect)!, $"item.{ready.Item.Id}");
         Remove(stacks.FindIndex(s => s.Item == ready.Item));
         return ready.Item;

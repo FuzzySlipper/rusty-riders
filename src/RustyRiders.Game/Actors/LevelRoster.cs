@@ -1,0 +1,239 @@
+using System.Numerics;
+using Rusty.Engine;
+using Rusty.Engine.Entities;
+using Rusty.Engine.Mechanics;
+using RustyRiders.Game.Combat;
+using RustyRiders.Game.Enemies;
+using RustyRiders.Game.Mechanics;
+using RustyRiders.Game.Player;
+using RustyWorlds.Actors;
+using RustyWorlds.Between;
+using RustyWorlds.Walking;
+
+namespace RustyRiders.Game.Actors;
+
+/// <summary>
+/// Lightweight per-level actor backbone created fresh for each active scene (<c>"level"</c>, <c>"range"</c>, or
+/// <c>"gallery"</c>) and disposed on scene switch or run reset. Owns one Engine <see cref="EntityStore"/>, one
+/// <see cref="Ledger{TKept, TNotes}"/>, one <see cref="Roster"/>, one <see cref="Harm"/>, one <see cref="Sides"/>,
+/// and one <see cref="Barriers"/> bound to the active scene's <see cref="SpatialSession"/>.
+/// <para>Run-persistent player state (<see cref="PlayerVitals"/>) stays outside the ledger: its
+/// <see cref="StatsComponent"/> is attached on entry and cleanly detached on disposal without destroying vitals.</para>
+/// </summary>
+internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, IRosterRules, IHarmRules, IHealthHarm, IDisposable
+{
+    internal const string LevelPlace = "level";
+    internal const string RangePlace = "range";
+    internal const string GalleryPlace = "gallery";
+    internal const string PlayerName = "player";
+
+    private static readonly TrackId HealthTrackId = TrackId.Parse(ActorStats.HealthTrack);
+
+    private readonly PlayerVitals vitals;
+    private readonly Dictionary<ActorId, PendingSpawn> pending = [];
+    private readonly List<TrainingDummy> dummies = [];
+    private BodySize playerBody;
+    private Action<Enemy>? onEnemyHurt;
+    private Action<Enemy>? onEnemyDied;
+
+    internal LevelRoster(
+        string place,
+        ISpatialService spatial,
+        SpatialSession session,
+        PlayerVitals vitals,
+        Vector3 playerFeet,
+        float playerYaw,
+        BodySize playerBody)
+    {
+        Place = place;
+        Session = session;
+        this.vitals = vitals;
+        this.playerBody = playerBody;
+
+        Store = new EntityStore();
+        Store.Register(EngineComponentTypes.Transform);
+        Ledger = new Ledger<RiderKept, RiderNotes>(this);
+        Roster = new Roster(Store, Ledger, this);
+        Harm = new Harm(Ledger, Roster, this);
+        Sides = new Sides(Ledger, Roster, RiderSides.Between);
+        Barriers = new Barriers(spatial, session);
+
+        Player = Ledger.Know(ActorOrigin.Named(PlayerName));
+        Roster.Send(Player, Whereabouts.At(new Spot(Place, playerFeet, playerYaw)));
+        Roster.Step(0);
+    }
+
+    internal string Place { get; }
+    internal SpatialSession Session { get; }
+    internal EntityStore Store { get; }
+    internal Ledger<RiderKept, RiderNotes> Ledger { get; }
+    internal Roster Roster { get; }
+    internal Harm Harm { get; }
+    internal Sides Sides { get; }
+    internal Barriers Barriers { get; }
+    internal ActorId Player { get; }
+    internal bool PlayerDefeated { get; private set; }
+    internal bool Disposed { get; private set; }
+    internal IReadOnlyList<TrainingDummy> Dummies => dummies;
+
+    /// <summary>Optional observers for hurt and fate transitions (diagnostics and tests).</summary>
+    internal event Action<ActorId, Blow, double>? OnHurt;
+    internal event Action<FateChange>? OnFateChanged;
+
+    internal void SetEnemyHandlers(Action<Enemy>? hurt, Action<Enemy>? died)
+    {
+        onEnemyHurt = hurt;
+        onEnemyDied = died;
+    }
+
+    /// <summary>Spawns an enemy (resident, chaser, or range wanderer) as a uniform <see cref="Roster"/> actor.</summary>
+    internal Enemy SpawnEnemy(EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, float yaw, EnemyRole role, BodySize body, bool settle = true)
+    {
+        ObjectDisposedException.ThrowIf(Disposed, this);
+        ActorId id = Roster.Make(ActorOrigin.Made(kind.Id, Place), new Spot(Place, feet, yaw));
+        Enemy enemy = new(id, kind, mechanics, feet, role, body) { Yaw = yaw };
+        string side = role == EnemyRole.Wanderer ? RiderSides.Target : RiderSides.Hostile;
+        pending[id] = new PendingSpawn(new Body(body), side, new RiderActor(RiderRole.Enemy, enemy.Stats, enemy: enemy));
+        enemy.Stats.BindHealth(this, id);
+        if (settle) Roster.Step(Roster.Now);
+        return enemy;
+    }
+
+    /// <summary>Spawns a training dummy as a uniform <see cref="Roster"/> actor on the <see cref="RiderSides.Target"/> side.</summary>
+    internal TrainingDummy SpawnDummy(DummyDefinition definition, MechanicsDefinition mechanics, Vector3 feet, bool settle = true)
+    {
+        ObjectDisposedException.ThrowIf(Disposed, this);
+        ActorId id = Roster.Make(ActorOrigin.Made("training-dummy", Place), new Spot(Place, feet, 0f));
+        TrainingDummy dummy = new(id, definition, mechanics, feet);
+        pending[id] = new PendingSpawn(new Body(dummy.BodySize), RiderSides.Target, new RiderActor(RiderRole.Dummy, dummy.Stats, dummy: dummy));
+        dummy.Stats.BindHealth(this, id);
+        dummies.Add(dummy);
+        if (settle) Roster.Step(Roster.Now);
+        return dummy;
+    }
+
+    /// <summary>Syncs the player's physical feet, yaw, and stance body size from <see cref="Walker"/> into <see cref="Roster"/>.</summary>
+    internal void SyncPlayer(Vector3 feet, float yaw, BodySize body)
+    {
+        if (Disposed || !Roster.TryGet(Player, out _)) return;
+        if (body != playerBody)
+        {
+            playerBody = body;
+            Roster.Reshape(Player, new Body(body));
+        }
+        Roster.Walk(Player, feet, yaw);
+    }
+
+    /// <summary>Syncs any live actor's physical feet and yaw into <see cref="Roster"/> without allocating.</summary>
+    internal void SyncTransform(ActorId who, Vector3 feet, float yaw)
+    {
+        if (Disposed || Roster.PresenceOf(who) == Presence.Away) return;
+        Roster.Walk(who, feet, yaw);
+    }
+
+    /// <summary>Advances <see cref="ActorEffects"/> (and player regeneration) across all awake actors in <see cref="Roster.Awake"/> order without allocating.</summary>
+    internal void AdvanceEffects(float seconds)
+    {
+        if (Disposed || seconds <= 0f) return;
+        ReadOnlySpan<ActorId> awake = Roster.Awake;
+        for (int i = 0; i < awake.Length; i++)
+        {
+            ActorId who = awake[i];
+            if (Ledger.FateOf(who) != Fate.Alive || !Roster.TryGet(who, out Actor? actor)) continue;
+            RiderActor rider = actor.Get<RiderActor>();
+            rider.Stats.Effects.Advance(seconds);
+            if (rider.Role == RiderRole.Player && Ledger.FateOf(who) == Fate.Alive)
+                rider.Stats.Regenerate(seconds);
+        }
+    }
+
+    /// <summary>Advances only training-dummy effects when <see cref="PlayerCombat.Step"/> is stepped standalone in tests.</summary>
+    internal void AdvanceDummyEffects(float seconds)
+    {
+        if (Disposed || seconds <= 0f) return;
+        for (int i = dummies.Count - 1; i >= 0; i--)
+        {
+            TrainingDummy dummy = dummies[i];
+            if (dummy.Alive) dummy.Stats.Effects.Advance(seconds);
+        }
+    }
+
+    /// <summary>Reconciles any awake actor whose health track reached zero outside <see cref="Harm.Hurt"/> through <see cref="Harm.Check"/>.</summary>
+    internal void CheckVitals()
+    {
+        if (Disposed) return;
+        ReadOnlySpan<ActorId> awake = Roster.Awake;
+        for (int i = 0; i < awake.Length; i++)
+        {
+            ActorId who = awake[i];
+            if (Ledger.FateOf(who) != Fate.Alive || !Roster.TryGet(who, out Actor? actor)) continue;
+            Track health = actor.Get<RiderActor>().Stats.Health;
+            if (health.Current <= health.Minimum)
+                Harm.Check(who, "depleted");
+        }
+    }
+
+    /// <summary>Settles pending spawns, removals, and body clearances at the current timestamp.</summary>
+    internal void Settle()
+    {
+        if (!Disposed) Roster.Step(Roster.Now);
+    }
+
+    /// <summary>Finalizes a world step after actor movement and combat have run.</summary>
+    internal void FinishStep(float seconds)
+    {
+        if (Disposed) return;
+        CheckVitals();
+        Roster.Step(Roster.Now + MathF.Max(0f, seconds));
+    }
+
+    /// <summary>Full allocation-free per-level step: advances awake effects, reconciles vitals, and steps <see cref="Roster"/>.</summary>
+    internal void Step(float seconds)
+    {
+        if (Disposed) return;
+        AdvanceEffects(seconds);
+        CheckVitals();
+        Roster.Step(Roster.Now + MathF.Max(0f, seconds));
+    }
+
+    /// <summary>Removes a non-player actor out of play without firing death callbacks.</summary>
+    internal void RemoveActor(ActorId who, string reason)
+    {
+        if (Disposed || who == Player || !Ledger.Knows(who)) return;
+        pending.Remove(who);
+        Roster.Remove(who, reason);
+    }
+
+    /// <summary>Clears an evicted corpse from <see cref="Roster"/> so its entity and ledger entry are reclaimed.</summary>
+    internal void ClearCorpse(ActorId who)
+    {
+        if (Disposed || !Ledger.Knows(who) || Ledger.FateOf(who) != Fate.Dead) return;
+        Roster.ClearBody(who);
+    }
+
+    public void Dispose()
+    {
+        if (Disposed) return;
+        Disposed = true;
+        onEnemyHurt = null;
+        onEnemyDied = null;
+        OnHurt = null;
+        OnFateChanged = null;
+        vitals.Stats.UnbindHealth(this);
+        foreach (ActorId who in Roster.Here.ToArray())
+        {
+            if (who == Player) Roster.Leave(who);
+            else Roster.Remove(who, "scene-disposed");
+        }
+        foreach (ActorId who in pending.Keys.ToArray())
+        {
+            if (Ledger.Knows(who)) Roster.Remove(who, "scene-disposed");
+        }
+        pending.Clear();
+        dummies.Clear();
+        Roster.LeaveAll(Place);
+        Roster.Step(Roster.Now);
+    }
+
+    private sealed record PendingSpawn(Body Body, string Side, RiderActor Rider);
+}

@@ -1,6 +1,7 @@
 using System.Numerics;
 using Rusty.Engine;
 using RustyRiders.Game.Actions;
+using RustyRiders.Game.Actors;
 using RustyRiders.Game.Content;
 using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
@@ -18,7 +19,6 @@ namespace RustyRiders.Game.Enemies;
 /// </summary>
 internal sealed class EnemyDirector : IDisposable
 {
-    private const ulong FirstEntity = 20_000;
     private const ulong FirstObjectId = 4_900_000; // shots; bodies are EnemyView's
     private const float FaceTurn = MathF.PI * 4f; // radians a second an enemy turns toward its heading
     private const float WaypointReached = .6f;
@@ -46,6 +46,8 @@ internal sealed class EnemyDirector : IDisposable
     private readonly EnemyCrowd crowd;
     private readonly ulong[] grids = new ulong[1];
     private readonly IActionActor[] playerTarget = new IActionActor[1];
+    private LevelRoster? actors;
+    private Action<int>? onTargetCountChanged;
     private ActionResolution? resolution;
     private LevelNavigation? navigation;
     private WalkGrid? rangeGrid;
@@ -61,7 +63,6 @@ internal sealed class EnemyDirector : IDisposable
     private float gridAgentRadius = RangeAgentRadius;
     private uint queryVisitedCells = RangeVisitedCells;
     private ulong walkStep;
-    private ulong nextEntity = FirstEntity;
 
     internal EnemyDirector(IEngineContext engine, EnemyCatalog catalog, ActionCatalog actions, MechanicsDefinition mechanics)
     {
@@ -98,9 +99,20 @@ internal sealed class EnemyDirector : IDisposable
     internal IReadOnlyList<IActionActor> Living => enemies;
     /// <summary>The typed enemy roster, for inspection and tests.</summary>
     internal IReadOnlyList<Enemy> Roster => enemies;
+    /// <summary>Retained corpses currently rendered in the scene.</summary>
+    internal IReadOnlyList<Enemy> Corpses => corpses;
     internal MeleeCircle? MeleeCircle => meleeCircle;
     internal int AliveCount => enemies.Count;
     internal bool Active => resolution is not null;
+
+    /// <summary>Binds this director to the active scene's <see cref="LevelRoster"/> harm and fate callbacks.</summary>
+    internal void Attach(LevelRoster? levelActors, Action<int>? targetCountChanged = null)
+    {
+        actors?.SetEnemyHandlers(null, null);
+        actors = levelActors;
+        onTargetCountChanged = targetCountChanged;
+        actors?.SetEnemyHandlers(HandleHurt, HandleDied);
+    }
 
     /// <summary>Enemies that fell since this was last read (what they drop is the loot owner's).</summary>
     internal IReadOnlyList<Enemy> TakeFallen()
@@ -118,7 +130,7 @@ internal sealed class EnemyDirector : IDisposable
         rangeGrid = null;
         session = level.Session;
         navigation = level.Navigation;
-        resolution = new ActionResolution(engine, level.Session, mechanics);
+        resolution = new ActionResolution(engine, level.Session, mechanics, actors?.Barriers);
         entry = level.Points.Entry;
         depth = runDepth;
         random = new Random(seed);
@@ -130,6 +142,7 @@ internal sealed class EnemyDirector : IDisposable
         foreach (Vector3 spot in level.Points.Residents)
             for (int i = 0; i < catalog.Chase.ResidentsPerSpot; i++)
                 Spawn(ChaseTuning.Pick(catalog.Chase.ResidentKinds, random), spot, EnemyRole.Resident);
+        actors?.Settle();
     }
 
     /// <summary>A combat test range begins: passive wandering targets spawn without a chase timer or attacks.</summary>
@@ -139,7 +152,7 @@ internal sealed class EnemyDirector : IDisposable
         session = rangeSession;
         navigation = null;
         rangeArea = area;
-        resolution = new ActionResolution(engine, rangeSession, mechanics);
+        resolution = new ActionResolution(engine, rangeSession, mechanics, actors?.Barriers);
         random = new Random(seed);
 
         CharacterControllerConfig character = engine.Spatial.DefaultCharacterControllerConfig();
@@ -167,21 +180,24 @@ internal sealed class EnemyDirector : IDisposable
     internal int RespawnRange()
     {
         if (rangeArea is not { } area) return 0;
+        RemoveAllFromRoster("respawn-range");
         ForgetAll();
         enemies.Clear();
         fallen.Clear();
         corpses.Clear();
         resolution?.Clear();
         view.RetireAll();
+        actors?.Settle();
         foreach ((string kindId, Vector3 feet) in area.Spawns)
         {
             EnemyKind kind = catalog.Kind(kindId);
-            enemies.Add(new Enemy(nextEntity++, kind, mechanics, feet, EnemyRole.Wanderer, BodyFor(kind))
-            {
-                Yaw = (float)(random.NextDouble() * Math.Tau),
-                PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble()) * .5f,
-            });
+            float yaw = (float)(random.NextDouble() * Math.Tau);
+            Enemy spawned = RequireRoster().SpawnEnemy(kind, mechanics, feet, yaw, EnemyRole.Wanderer, BodyFor(kind), settle: false);
+            spawned.PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble()) * .5f;
+            enemies.Add(spawned);
         }
+        actors?.Settle();
+        onTargetCountChanged?.Invoke(enemies.Count);
         return enemies.Count;
     }
 
@@ -189,8 +205,9 @@ internal sealed class EnemyDirector : IDisposable
     internal Enemy SpawnAt(string kindId, Vector3 feet, EnemyRole role, float yaw = 0f)
     {
         EnemyKind kind = catalog.Kind(kindId);
-        Enemy spawned = new(nextEntity++, kind, mechanics, feet, role, BodyFor(kind)) { Yaw = yaw };
+        Enemy spawned = RequireRoster().SpawnEnemy(kind, mechanics, feet, yaw, role, BodyFor(kind), settle: true);
         enemies.Add(spawned);
+        onTargetCountChanged?.Invoke(enemies.Count);
         return spawned;
     }
 
@@ -223,7 +240,7 @@ internal sealed class EnemyDirector : IDisposable
     /// Advances the chase, every enemy's senses, pursuit/walking step, physical body and action, and their shots, by
     /// admitted world seconds. <paramref name="player"/> is who they hunt and hit.
     /// </summary>
-    internal void Step(float seconds, IActionActor player)
+    internal void Step(float seconds, IActionActor player, bool advanceEffects = true)
     {
         if (seconds <= 0f || resolution is null || session is null) return;
         walkStep++;
@@ -237,9 +254,13 @@ internal sealed class EnemyDirector : IDisposable
             rangeGrid?.Update();
         }
 
-        // Release any enemy killed since the last step (e.g. by the player's action) before living enemies claim melee turns.
-        for (int i = 0; i < enemies.Count; i++)
-            if (!enemies[i].Alive) Forget(enemies[i].Entity);
+        // Reconcile any externally depleted health (and advance effects when called standalone outside Play.Step).
+        actors?.CheckVitals();
+        if (advanceEffects)
+        {
+            actors?.AdvanceEffects(seconds);
+            actors?.CheckVitals();
+        }
 
         SpatialEntityCollider playerBox = player.Hitbox;
         Vector3 playerFeet = new((playerBox.Min.X + playerBox.Max.X) * .5f, playerBox.Min.Y, (playerBox.Min.Z + playerBox.Max.Z) * .5f);
@@ -254,16 +275,10 @@ internal sealed class EnemyDirector : IDisposable
         for (int i = 0; i < enemies.Count; i++)
         {
             Enemy enemy = enemies[i];
-            enemy.Stats.Effects.Advance(seconds);
             enemy.HurtFor = MathF.Max(0f, enemy.HurtFor - seconds);
-            if (!enemy.Alive)
-            {
-                Forget(enemy.Entity);
-                continue;
-            }
+            if (!enemy.Alive) continue;
             if (enemy.Role == EnemyRole.Wanderer)
             {
-                SenseHurt(enemy);
                 MoveWanderer(enemy, seconds);
                 continue;
             }
@@ -277,16 +292,11 @@ internal sealed class EnemyDirector : IDisposable
         }
 
         resolution.Step(seconds, playerTarget);
-        for (int i = enemies.Count - 1; i >= 0; i--)
+        if (advanceEffects)
         {
-            Enemy enemy = enemies[i];
-            if (enemy.Alive) continue;
-            Forget(enemy.Entity);
-            enemies.RemoveAt(i);
-            if (enemy.Role != EnemyRole.Wanderer) fallen.Add(enemy);
-            corpses.Add(enemy);
+            actors?.CheckVitals();
+            actors?.Settle();
         }
-        if (corpses.Count > CorpsesKept) corpses.RemoveRange(0, corpses.Count - CorpsesKept);
         playerTarget[0] = null!;
     }
 
@@ -333,7 +343,7 @@ internal sealed class EnemyDirector : IDisposable
         walkStep = 0;
 
         EnemyWalkingTuning walking = catalog.Chase.EffectiveWalking;
-        WalkGround ground = new(new Barriers(engine.Spatial, walkSession));
+        WalkGround ground = new(actors?.Barriers ?? new Barriers(engine.Spatial, walkSession));
         StandInSearch standIn = new(Rings: 6, Level: 1.5f);
         WalkGrid[] gridList = [grid];
         Wayfinder finder = new(ground, new WalkRules
@@ -376,8 +386,13 @@ internal sealed class EnemyDirector : IDisposable
         if (waveLeft > 0) return;
         ChaseTuning chase = catalog.Chase;
         int size = (int)MathF.Round(chase.WaveSize.At(depth) + chase.WaveGrowth * wave);
+        int spawned = 0;
         for (int i = 0; i < size && enemies.Count < chase.MaximumAlive; i++)
+        {
             Spawn(ChaseTuning.Pick(chase.WaveKinds, random), entry, EnemyRole.Chaser);
+            spawned++;
+        }
+        if (spawned > 0) actors?.Settle();
         wave++;
         waveLeft = MathF.Max(chase.WaveSeconds.Minimum, chase.WaveSeconds.At(depth) - chase.WaveShrink * wave);
     }
@@ -388,23 +403,39 @@ internal sealed class EnemyDirector : IDisposable
         float angle = (float)(random.NextDouble() * Math.Tau), reach = (float)random.NextDouble() * catalog.Chase.SpawnSpread;
         Vector3 at = around + new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle)) * reach;
         Vector3 feet = navigation!.Nearest(at) ?? around;
-        enemies.Add(new Enemy(nextEntity++, kind, mechanics, feet, role, BodyFor(kind)) { Yaw = (float)(random.NextDouble() * Math.Tau) });
+        float yaw = (float)(random.NextDouble() * Math.Tau);
+        enemies.Add(RequireRoster().SpawnEnemy(kind, mechanics, feet, yaw, role, BodyFor(kind), settle: false));
     }
 
-    private static bool SenseHurt(Enemy enemy)
+    private void HandleHurt(Enemy enemy)
     {
-        int health = enemy.Health;
-        bool hurtNow = health < enemy.LastHealth && enemy.LastHealth != int.MaxValue;
-        if (hurtNow) enemy.HurtFor = Flinch;
-        enemy.LastHealth = health;
-        return hurtNow;
+        enemy.HurtFor = Flinch;
+        enemy.HurtSinceSense = true;
+        if (enemy.Role == EnemyRole.Resident) enemy.Aware = true;
+    }
+
+    private void HandleDied(Enemy enemy)
+    {
+        enemy.Dead = true;
+        Forget(enemy.Entity);
+        enemies.Remove(enemy);
+        if (enemy.Role != EnemyRole.Wanderer) fallen.Add(enemy);
+        corpses.Add(enemy);
+        if (corpses.Count > CorpsesKept)
+        {
+            Enemy oldest = corpses[0];
+            corpses.RemoveAt(0);
+            actors?.ClearCorpse(oldest.ActorId);
+        }
+        onTargetCountChanged?.Invoke(enemies.Count);
     }
 
     // A resident notices the player it sees (within sight & FOV until already aware), hears within hearing, or when hurt.
     // A wave chaser always knows where the living player is.
     private static bool Sense(Enemy enemy, IActionActor player, Vector3 playerFeet, float distance, bool sees)
     {
-        bool hurtNow = SenseHurt(enemy);
+        bool hurtNow = enemy.HurtSinceSense;
+        enemy.HurtSinceSense = false;
         if (!player.Alive) return false;
         if (enemy.Role == EnemyRole.Chaser)
         {
@@ -573,6 +604,7 @@ internal sealed class EnemyDirector : IDisposable
                 seconds, ++enemy.Sequence)));
         enemy.Centre = receipt.Transform.Translation;
         enemy.Motion = receipt.Motion;
+        actors?.SyncTransform(enemy.ActorId, enemy.Feet, enemy.Yaw);
     }
 
     private Vector3 PickWanderPoint(WanderArea area) => new(
@@ -602,6 +634,7 @@ internal sealed class EnemyDirector : IDisposable
 
     private void Clear()
     {
+        RemoveAllFromRoster("cleared");
         ForgetAll();
         enemies.Clear();
         fallen.Clear();
@@ -610,7 +643,20 @@ internal sealed class EnemyDirector : IDisposable
         playerTarget[0] = null!;
         view.Clear();
         resolution?.Clear();
+        actors?.Settle();
     }
+
+    private void RemoveAllFromRoster(string reason)
+    {
+        if (actors is null || actors.Disposed) return;
+        for (int i = 0; i < enemies.Count; i++) actors.RemoveActor(enemies[i].ActorId, reason);
+        for (int i = 0; i < corpses.Count; i++) actors.RemoveActor(corpses[i].ActorId, reason);
+    }
+
+    private LevelRoster RequireRoster() =>
+        actors is not null && !actors.Disposed
+            ? actors
+            : throw new InvalidOperationException("Cannot spawn enemies without an active level roster.");
 }
 
 /// <summary>An open wandering area for passive shooting-gallery targets: bounds in XZ, pause range, speed share and spawn spots.</summary>

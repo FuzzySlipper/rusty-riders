@@ -2,6 +2,7 @@ using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.FirstPerson;
 using RustyRiders.Game.Actions;
+using RustyRiders.Game.Actors;
 using RustyRiders.Game.Content;
 using RustyRiders.Game.Held;
 using RustyRiders.Game.Items;
@@ -19,7 +20,6 @@ namespace RustyRiders.Game.Combat;
 /// </summary>
 internal sealed class PlayerCombat : IDisposable
 {
-    private const ulong FirstDummyEntity = 10_000;
     // The two held looks and the arms are the first objects; projectiles and dummies follow.
     private const ulong FirstObjectId = 3_000_000;
 
@@ -37,12 +37,12 @@ internal sealed class PlayerCombat : IDisposable
     private readonly List<(string Action, string Moment, float At)> moments = [];
     private readonly Inventory inventory;
     private readonly Dictionary<string, int> loaded = [];
-    private readonly List<TrainingDummy> dummies = [];
     private readonly List<Appearance> appearances = [];
     private readonly HeldView held;
     private readonly Appearance projectile, dummy;
+    private LevelRoster? actors;
     private ActionResolution? resolution;
-    private ulong nextDummy = FirstDummyEntity, bursts;
+    private ulong bursts;
     private string notice = "";
     private double noticeLeft;
 
@@ -63,7 +63,7 @@ internal sealed class PlayerCombat : IDisposable
     }
 
     internal IActionActor Actor => actor;
-    internal IReadOnlyList<TrainingDummy> Dummies => dummies;
+    internal IReadOnlyList<TrainingDummy> Dummies => actors?.Dummies ?? [];
     /// <summary>Whether the weapon's action is under way (what needs the hands free waits: taking, using, swapping).</summary>
     internal bool Busy => user.Busy;
     /// <summary>How many weapon actions have begun since the last reset (for timing and buffering checks).</summary>
@@ -71,14 +71,23 @@ internal sealed class PlayerCombat : IDisposable
     internal HeldView View => held;
     internal ActionDefinition? Action(string id) => definition.Actions.Action(id);
 
-    /// <summary>The scene's session is where hits now resolve; shots in flight and dummies stay behind in the old one.</summary>
-    internal void Enter(SpatialSession session)
+    /// <summary>The scene's roster and session are where hits now resolve; shots in flight and dummies stay behind in the old one.</summary>
+    internal void Enter(LevelRoster levelActors)
     {
-        resolution = new ActionResolution(engine, session, mechanics);
-        dummies.Clear();
+        actors = levelActors;
+        actor.Attach(levelActors);
+        resolution = new ActionResolution(engine, levelActors.Session, mechanics, levelActors.Barriers);
         user.Interrupt();
         held.Reset();
         held.Unpublished(); // the old scene's disposal published a snapshot without the arms
+    }
+
+    /// <summary>Detaches the current scene's roster before disposal (run reset or shutdown).</summary>
+    internal void Detach()
+    {
+        actors = null;
+        actor.Attach(null);
+        resolution?.Clear();
     }
 
     /// <summary>The kit as it starts: its weapon in hand and every magazine full.</summary>
@@ -97,7 +106,7 @@ internal sealed class PlayerCombat : IDisposable
     {
         inventory.EquipAllWeapons();
         foreach (TrackDefinition track in mechanics.Tracks)
-            vitals.Stats.Track(track.Id).Restore(vitals.Stats.Track(track.Id).MaximumValue);
+            vitals.Stats.Restore(track.Id, vitals.Stats.Track(track.Id).MaximumValue, "armory");
         loaded.Clear();
     }
 
@@ -169,23 +178,25 @@ internal sealed class PlayerCombat : IDisposable
         return Begin(definition.Actions.Action(reload)!);
     }
 
-    /// <summary>A training dummy standing at <paramref name="feet"/> (developer setups).</summary>
+    /// <summary>A training dummy standing at <paramref name="feet"/> in the active <see cref="LevelRoster"/> (developer setups).</summary>
     internal TrainingDummy AddDummy(Vector3 feet)
     {
-        TrainingDummy added = new(nextDummy++, definition.Dummy, mechanics, feet);
-        dummies.Add(added);
-        return added;
+        if (actors is null || actors.Disposed)
+            throw new InvalidOperationException("Cannot add a training dummy without an active level roster.");
+        return actors.SpawnDummy(definition.Dummy, mechanics, feet);
     }
 
     /// <summary>
     /// Advances by world seconds: the weapon's action in progress (landing it when its windup ends), shots in flight, and
-    /// the dummies' effects. <paramref name="others"/> are the other bodies the player's actions may hit (enemies).
+    /// optionally dummy effects when called standalone outside <see cref="Run.Play.Step"/>. <paramref name="others"/> are
+    /// the other bodies the player's actions may hit (enemies and physics props).
     /// </summary>
-    internal void Step(float seconds, IReadOnlyList<IActionActor> others)
+    internal void Step(float seconds, IReadOnlyList<IActionActor> others, bool advanceEffects = true)
     {
         held.Step(seconds);
         if (resolution is null) return;
-        IActionActor[] targets = [.. dummies.Where(d => d.Alive), .. others];
+        IReadOnlyList<TrainingDummy> currentDummies = Dummies;
+        IActionActor[] targets = [.. currentDummies.Where(d => d.Alive), .. others];
         ActionDefinition? acting = user.Current;
         ActionDefinition? landed = user.Step(seconds);
         foreach (ActionEvent cue in user.Cued) Moment(acting!, cue.Cue.ToString(), cue.Time(acting!.Timing, user.Scale));
@@ -196,8 +207,12 @@ internal sealed class PlayerCombat : IDisposable
             else Feedback(resolution.Land(landed, actor, user.Aim, targets, user.Scale), landedNow: true);
         }
         Feedback(resolution.Step(seconds, [.. targets, actor]), landedNow: false);
-        foreach (TrainingDummy target in dummies) target.Stats.Effects.Advance(seconds);
-        dummies.RemoveAll(d => !d.Alive);
+        if (advanceEffects && actors is not null)
+        {
+            actors.AdvanceDummyEffects(seconds);
+            actors.CheckVitals();
+            actors.Settle();
+        }
     }
 
     /// <summary>The weapon's action moments (its landing and its events' cues) since this was last read, taken.</summary>
@@ -233,7 +248,7 @@ internal sealed class PlayerCombat : IDisposable
         foreach (Projectile shot in resolution?.Projectiles ?? [])
             yield return new AppearanceFact(id++, false, 0, new Transform(shot.Position, Quaternion.Identity, new Vector3(p.ProjectileSize)),
                 projectile, true, RenderLayer.Scene);
-        foreach (TrainingDummy target in dummies)
+        foreach (TrainingDummy target in Dummies)
             yield return new AppearanceFact(id++, false, 0, target.Transform, dummy, true, RenderLayer.Scene);
     }
 

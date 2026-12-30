@@ -1,0 +1,94 @@
+using System.Numerics;
+using Rusty.Engine.Entities;
+using Rusty.Engine.Mechanics;
+using RustyRiders.Game.Combat;
+using RustyRiders.Game.Enemies;
+using RustyWorlds.Actors;
+using RustyWorlds.Walking;
+
+namespace RustyRiders.Game.Actors;
+
+/// <summary>
+/// <see cref="IActorMaker{TKept, TNotes}"/>, <see cref="IRosterRules"/>, <see cref="IHarmRules"/>, and
+/// <see cref="IHealthHarm"/> rules for <see cref="LevelRoster"/>.
+/// </summary>
+internal sealed partial class LevelRoster
+{
+    double IHealthHarm.Hurt(ActorId target, double amount, string cause, ActorId? by) =>
+        Disposed || !Ledger.Knows(target) ? 0d : Harm.Hurt(target, new Blow(amount, cause, by)).Amount;
+
+    double IHealthHarm.Heal(ActorId target, double amount, string cause, ActorId? by) =>
+        Disposed || !Ledger.Knows(target) ? 0d : Harm.Heal(target, amount, cause, by).Amount;
+
+    public void Make(ActorId who, Actor actor, ActorOrigin origin, RiderKept? kept, RiderNotes? notes)
+    {
+        if (origin.Kind == OriginKind.Named && origin.Name == PlayerName)
+        {
+            actor.Add(new Body(playerBody));
+            actor.Add(new Side(RiderSides.Player));
+            actor.Add(new Doing());
+            actor.Add(vitals.Stats.Stats);
+            actor.Add(new RiderActor(RiderRole.Player, vitals.Stats));
+            vitals.Stats.BindHealth(this, who);
+            return;
+        }
+        if (!pending.Remove(who, out PendingSpawn? spawn))
+            throw new InvalidOperationException($"No pending actor specification for {who} ({origin}).");
+        actor.Add(spawn.Body);
+        actor.Add(new Side(spawn.Side));
+        actor.Add(new Doing());
+        actor.Add(spawn.Rider.Stats.Stats);
+        actor.Add(spawn.Rider);
+        spawn.Rider.Stats.BindHealth(this, who);
+    }
+
+    public RiderKept? Read(ActorId who, Actor actor, ActorOrigin origin) => null;
+
+    public void Unmake(ActorId who, Actor actor)
+    {
+        // Detach only the harm sink binding; run-persistent PlayerVitals stays intact across scene switches.
+        if (actor.TryGet(out RiderActor? rider))
+            rider.Stats.UnbindHealth(this);
+    }
+
+    public Ground GroundAt(in Spot spot) => Ground.Ready;
+    public Spot? Room(ActorId who, in Spot near, BodySize body) => near;
+    public void CatchUp(ActorId who, Actor actor, in Lapse lapse) { }
+    public Vector3 SceneOffset(string place) => Vector3.Zero;
+
+    public TrackId Health => HealthTrackId;
+    public bool Protects(ActorId who, ActorOrigin origin) => false;
+    public Fate WithoutHealth(ActorId who, Actor actor, Fate was, in Blow blow) => Fate.Dead;
+
+    public void Hurt(ActorId who, Actor actor, in Blow blow, double lost)
+    {
+        if (Disposed || lost <= 0d) return;
+        OnHurt?.Invoke(who, blow, lost);
+        if (actor.TryGet(out RiderActor? rider) && rider.Role == RiderRole.Enemy && rider.Enemy is { } enemy)
+            onEnemyHurt?.Invoke(enemy);
+    }
+
+    public void FateChanged(in FateChange change, Actor actor)
+    {
+        if (Disposed || change.Is != Fate.Dead) return;
+        if (actor.TryGet(out RiderActor? rider))
+        {
+            switch (rider.Role)
+            {
+                case RiderRole.Player:
+                    PlayerDefeated = true;
+                    vitals.MarkDefeated();
+                    break;
+                case RiderRole.Enemy when rider.Enemy is { } enemy:
+                    onEnemyDied?.Invoke(enemy);
+                    break;
+                case RiderRole.Dummy when rider.Dummy is { } dummy:
+                    dummy.Dead = true;
+                    dummies.Remove(dummy);
+                    Roster.ClearBody(change.Who);
+                    break;
+            }
+        }
+        OnFateChanged?.Invoke(change);
+    }
+}
