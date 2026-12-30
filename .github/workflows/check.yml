@@ -33,7 +33,8 @@ jobs:
           "$HOME/.local/bin/rusty" install
 
       - name: Build product
-        run: "$HOME/.local/bin/rusty" build
+        run: |
+          "$HOME/.local/bin/rusty" build
 
       - name: Run headless tests
         run: dotnet test tests/RustyRiders.Tests/RustyRiders.Tests.csproj
