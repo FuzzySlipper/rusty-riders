@@ -102,16 +102,9 @@ public sealed class WalkingTests
             enemies.Enter(level, runDepth: 0, seed: 7);
             enemies.SetChase(999f); // freeze automatic waves so only our controlled wave is present
 
-            // Pick a spacious reachable room centre as the target position, and spawn chasers back at Entry so they
-            // must navigate through the level's corridors/rooms to reach the target.
-            Vector3 targetFeet = FindOpenSpot(level, minClearance: 2.8f) ?? level.Points.Arrival;
-            Vector3 spawnOrigin = level.Points.Rifts
-                .Select(r => r.Feet)
-                .Append(level.Points.Entry)
-                .Where(p => PlanarDistance(p, targetFeet) is >= 8f and <= 26f
-                    && level.Navigation.Route(p, targetFeet).Outcome == NavigationPathOutcome.Reached)
-                .OrderBy(p => PlanarDistance(p, targetFeet))
-                .FirstOrDefault(level.Points.Entry);
+            // Locate a verified corridor-to-room doorway bottleneck on the real generated level:
+            // walls flank both sides of the doorway, the wave spawns on the corridor side, and the target waits inside the room.
+            (Vector3 doorCentre, Vector3 intoRoom, Vector3[] spawnSpots, Vector3 targetFeet) = FindDoorwayBottleneck(engine, level);
 
             // Clear initial residents so our wave of 6 melee chasers (4 rippers + 2 brutes) is tested cleanly.
             foreach (Enemy existing in enemies.Roster) Kill(existing);
@@ -123,41 +116,96 @@ public sealed class WalkingTests
             List<Enemy> wave = [];
             for (int i = 0; i < waveKinds.Length; i++)
             {
-                float angle = i * MathF.Tau / waveKinds.Length;
-                Vector3 candidate = spawnOrigin + new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle)) * 1.4f;
-                Vector3 feet = level.Navigation.Nearest(candidate) ?? spawnOrigin;
-                wave.Add(enemies.SpawnAt(waveKinds[i], feet, EnemyRole.Chaser));
+                Enemy spawned = enemies.SpawnAt(waveKinds[i], spawnSpots[i], EnemyRole.Chaser);
+                Assert.True(Vector3.Dot(spawned.Feet - doorCentre, intoRoom) < -1.0f,
+                    $"Chaser {i} ({waveKinds[i]}) did not start on the corridor side of the doorway.");
+                wave.Add(spawned);
             }
-            float initialMeanDist = wave.Average(e => PlanarDistance(e.Feet, targetFeet));
+            Assert.True(Vector3.Dot(targetFeet - doorCentre, intoRoom) > 3.0f,
+                "Target must stand beyond the doorway inside the room.");
 
-            // Advance 8 world seconds so even the slower brutes travel through corridors and settle around the target.
-            for (int step = 0; step < 480; step++)
+            int[] crossedAtStep = Enumerable.Repeat(-1, wave.Count).ToArray();
+            int[,] consecutiveOverlap = new int[wave.Count, wave.Count];
+            int maxConsecutiveOverlap = 0;
+            float worstOverlapRatio = float.MaxValue;
+            string worstOverlapDetail = "";
+
+            // Advance up to 14 world seconds so every chaser (including the slower 2.8 m/s brutes) passes through the doorway
+            // and settles into MeleeCircle slots/waiters while checking per-step body-size separation during passage.
+            for (int step = 0; step < 840; step++)
             {
                 target.RestoreHealth();
                 enemies.Step(Dt, target);
+
+                for (int i = 0; i < wave.Count; i++)
+                {
+                    if (crossedAtStep[i] < 0 && Vector3.Dot(wave[i].Feet - doorCentre, intoRoom) > 1.0f)
+                        crossedAtStep[i] = step;
+                }
+
+                for (int i = 0; i < wave.Count; i++)
+                {
+                    for (int j = i + 1; j < wave.Count; j++)
+                    {
+                        float touching = wave[i].Body.Radius + wave[j].Body.Radius;
+                        float dist = PlanarDistance(wave[i].Feet, wave[j].Feet);
+                        float ratio = dist / touching;
+                        if (ratio < worstOverlapRatio)
+                        {
+                            worstOverlapRatio = ratio;
+                            worstOverlapDetail = $"step {step}: {wave[i].Kind.Id}#{i} & {wave[j].Kind.Id}#{j} dist={dist:0.00} m vs touching={touching:0.00} m";
+                        }
+                        if (dist < touching * 0.72f)
+                        {
+                            consecutiveOverlap[i, j]++;
+                            if (consecutiveOverlap[i, j] > maxConsecutiveOverlap)
+                                maxConsecutiveOverlap = consecutiveOverlap[i, j];
+                        }
+                        else
+                        {
+                            consecutiveOverlap[i, j] = 0;
+                        }
+                    }
+                }
             }
 
-            float finalMeanDist = wave.Average(e => PlanarDistance(e.Feet, targetFeet));
-            Assert.True(finalMeanDist < initialMeanDist - 2f || finalMeanDist < 5f,
-                $"Chasers failed to close in through corridors: initial mean {initialMeanDist:0.00} m -> final {finalMeanDist:0.00} m.");
+            // Every single chaser (6/6) must cross through the doorway into the room within the bounded window and reach the fight.
+            for (int i = 0; i < wave.Count; i++)
+            {
+                float roomDepth = Vector3.Dot(wave[i].Feet - doorCentre, intoRoom);
+                float distToTarget = PlanarDistance(wave[i].Feet, targetFeet);
+                Assert.True(crossedAtStep[i] >= 0,
+                    $"Chaser {i} ({wave[i].Kind.Id}) never crossed the doorway (depth={roomDepth:0.00} m, dist={distToTarget:0.00} m): {string.Join(" | ", enemies.Describe(targetFeet))}");
+                Assert.True(roomDepth > 1.0f,
+                    $"Chaser {i} ({wave[i].Kind.Id}) did not remain past the doorway (depth={roomDepth:0.00} m): {string.Join(" | ", enemies.Describe(targetFeet))}");
+                Assert.True(distToTarget < 6.0f,
+                    $"Chaser {i} ({wave[i].Kind.Id}) stalled away from target after crossing (dist={distToTarget:0.00} m): {string.Join(" | ", enemies.Describe(targetFeet))}");
+            }
 
-            // Verify chasers never stack onto identical positions.
-            float minPairDist = float.MaxValue;
+            // No sustained stacking during doorway passage (using combined body radii) and clean final body-size separation.
+            Assert.True(maxConsecutiveOverlap <= 15,
+                $"Sustained body-size stacking during doorway passage ({maxConsecutiveOverlap} consecutive steps < 72% touching; worst {worstOverlapDetail}).");
+            Assert.True(worstOverlapRatio > 0.50f,
+                $"Severe body overlap during doorway passage ({worstOverlapDetail}).");
+
             for (int i = 0; i < wave.Count; i++)
             {
                 for (int j = i + 1; j < wave.Count; j++)
-                    minPairDist = MathF.Min(minPairDist, PlanarDistance(wave[i].Feet, wave[j].Feet));
+                {
+                    float touching = wave[i].Body.Radius + wave[j].Body.Radius;
+                    float dist = PlanarDistance(wave[i].Feet, wave[j].Feet);
+                    Assert.True(dist >= touching * 0.80f,
+                        $"Final separation violated body sizes for {wave[i].Kind.Id}#{i} & {wave[j].Kind.Id}#{j}: dist={dist:0.00} m vs touching={touching:0.00} m: {string.Join(" | ", enemies.Describe(targetFeet))}");
+                }
             }
-            Assert.True(minPairDist > 0.45f,
-                $"Enemies stacked too closely (min pair distance {minPairDist:0.00} m): {string.Join(" | ", enemies.Describe(targetFeet))}");
 
-            // Verify MeleeCircle distributed attackers across slots and placed extras on the waiting ring.
+            // Verify MeleeCircle distributed attackers across slots and placed remaining chasers on the waiting ring.
             MeleeCircle circle = enemies.MeleeCircle!;
             int holders = circle.HoldersOf(target.Entity).Count;
             int waiters = circle.WaitingFor(target.Entity).Count;
             Assert.InRange(holders, 2, 4);
-            Assert.True(waiters >= 1,
-                $"Expected at least one waiter on the outer ring with {wave.Count} melee chasers (holders={holders}, waiters={waiters}): {string.Join(" | ", enemies.Describe(targetFeet))}");
+            Assert.True(waiters >= wave.Count - holders,
+                $"Expected all non-holding chasers on the waiting ring (holders={holders}, waiters={waiters}, wave={wave.Count}): {string.Join(" | ", enemies.Describe(targetFeet))}");
 
             // Verify slot holders occupy distinct bearings around the target (not stacked on one spot).
             List<float> angles = [];
@@ -516,6 +564,79 @@ public sealed class WalkingTests
     }
 
     private static float PlanarDistance(Vector3 a, Vector3 b) => Vector2.Distance(new(a.X, a.Z), new(b.X, b.Z));
+
+    // Finds a verified corridor-to-room PlanDoorway flanked by solid walls on both sides, with 6 non-overlapping
+    // corridor-side spawn points behind the doorway and an open target spot inside the room beyond it.
+    private static (Vector3 DoorCentre, Vector3 IntoRoom, Vector3[] Spawns, Vector3 Target) FindDoorwayBottleneck(
+        IEngineContext engine, LevelScene level)
+    {
+        Barriers barriers = new(engine.Spatial, level.Session);
+        foreach (RustyRiders.Game.Levels.Kit.PlanDoorway doorway in level.Plan.Doorways)
+        {
+            Vector3 rawDoor = new(-doorway.Centre.X, 0f, doorway.Centre.Y);
+            Vector3 intoRoom = Vector3.Normalize(new(-doorway.IntoRoom.X, 0f, doorway.IntoRoom.Y));
+            Vector3 perp = new(-intoRoom.Z, 0f, intoRoom.X);
+
+            if (level.Navigation.Nearest(rawDoor) is not Vector3 doorCentre || PlanarDistance(doorCentre, rawDoor) > 0.9f)
+                continue;
+
+            // Confirm solid flanking walls bound both sides of the doorway aperture (genuine bottleneck, not open floor).
+            Vector3 doorEye = doorCentre + Vector3.UnitY * 1.2f;
+            float leftClear = barriers.Clear(Reaching.Body, doorEye, doorEye - perp * 4.5f);
+            float rightClear = barriers.Clear(Reaching.Body, doorEye, doorEye + perp * 4.5f);
+            if (leftClear >= 4.2f || rightClear >= 4.2f)
+                continue;
+
+            // Pick an open target spot inside the room beyond the doorway.
+            Vector3? targetSpot = null;
+            foreach (float depth in new[] { 5.5f, 4.5f, 6.5f })
+            {
+                Vector3 candidate = doorCentre + intoRoom * depth;
+                if (level.Navigation.Nearest(candidate) is not Vector3 snapped
+                    || PlanarDistance(snapped, candidate) > 1.0f
+                    || Vector3.Dot(snapped - doorCentre, intoRoom) < 3.5f)
+                    continue;
+                int openDirs = 0;
+                for (int k = 0; k < 8; k++)
+                {
+                    float a = k * MathF.Tau / 8f;
+                    Vector3 ring = snapped + new Vector3(MathF.Cos(a), 0f, MathF.Sin(a)) * 2.2f;
+                    if (level.Navigation.Nearest(ring) is Vector3 rs && PlanarDistance(rs, ring) < 0.7f
+                        && level.Navigation.Route(snapped, rs).Outcome == NavigationPathOutcome.Reached)
+                        openDirs++;
+                }
+                if (openDirs >= 6)
+                {
+                    targetSpot = snapped;
+                    break;
+                }
+            }
+            if (targetSpot is not Vector3 target) continue;
+
+            // Gather 6 well-separated walkable spawn points strictly on the corridor side of the doorway.
+            List<Vector3> spawns = [];
+            float[] backDepths = [2.2f, 3.6f, 5.0f, 6.4f, 7.8f, 9.2f];
+            float[] sideOffsets = [0f, -0.9f, 0.9f, -1.6f, 1.6f];
+            foreach (float back in backDepths)
+            {
+                foreach (float side in sideOffsets)
+                {
+                    if (spawns.Count >= 6) break;
+                    Vector3 probe = doorCentre - intoRoom * back + perp * side;
+                    if (level.Navigation.Nearest(probe) is not Vector3 snapped) continue;
+                    if (PlanarDistance(snapped, probe) > 0.75f) continue;
+                    if (Vector3.Dot(snapped - doorCentre, intoRoom) > -1.5f) continue;
+                    if (spawns.Any(existing => PlanarDistance(existing, snapped) < 1.35f)) continue;
+                    if (level.Navigation.Route(snapped, target).Outcome != NavigationPathOutcome.Reached) continue;
+                    spawns.Add(snapped);
+                }
+                if (spawns.Count >= 6) break;
+            }
+            if (spawns.Count == 6)
+                return (doorCentre, intoRoom, [.. spawns], target);
+        }
+        throw new InvalidOperationException("Could not find a verified corridor-to-room doorway bottleneck on the generated level.");
+    }
 
     // Finds a navigable point in the generated level that has unobstructed walkable space around it.
     private static Vector3? FindOpenSpot(LevelScene level, float minClearance)
