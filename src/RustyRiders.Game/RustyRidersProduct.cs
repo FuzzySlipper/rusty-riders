@@ -36,11 +36,14 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private bool disposed;
     private bool jumpPending;
 
-    public RustyRidersProduct(ProductCreateContext context)
+    public RustyRidersProduct(ProductCreateContext context) : this(
+        (context ?? throw new ArgumentNullException(nameof(context))).Engine, context.Jobs)
+    { }
+
+    internal RustyRidersProduct(IEngineContext engine, PreparationJobs jobs)
     {
-        ArgumentNullException.ThrowIfNull(context);
-        engine = context.Engine;
-        scenes = new Scenes(engine, context.Jobs, LevelRules.Load(engine));
+        this.engine = engine;
+        scenes = new Scenes(engine, jobs, LevelRules.Load(engine));
         WalkerTuning walking = WalkerTuning.Load(engine);
         walker = new Walker(engine, walking, HeadBobFile.Load(engine), scenes.Current);
         play = new Play(engine, walker, walking.Radius);
@@ -50,6 +53,13 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         hud = engine.Ui.OpenStream(new UiStreamRequest(UiStreamId, UiContract));
         fonts = new UiFonts(engine);
     }
+
+    internal Scenes Scenes => scenes;
+    internal Walker Walker => walker;
+    internal Play Play => play;
+    internal Expedition Run => run;
+    internal TimeFlow Time => time;
+    internal bool InMenu => inMenu;
 
     public void Start()
     {

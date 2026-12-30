@@ -161,21 +161,30 @@ ceremony without a task-owned failure it prevents. Save meaningful values at
 explicit save boundaries; native handles and presentation resources are not
 product save state.
 
-## Engine dependencies and gaps
+## Engine and Rusty Worlds dependencies
 
-`Directory.Build.props` owns the exact SDK/runtime pin. Install it with
-`rusty install`; deliberately advance it with `rusty update`, read the release
-notes it lists, then run the focused checks. `rusty status` reports the pin,
-installation and missing prerequisites. Keep exact
-versions in executable configuration and evidence, not duplicated in prose.
-Normal development uses the matched runtime pack through `rusty dev`.
-NativeAOT is an explicit fidelity/release check. Do not make an adjacent
-Engine checkout a build dependency or modify it as part of downstream work.
+> The Engine guarantees. Worlds behaves. The game decides.
 
-If a required mechanism is missing, verify the safe API, name the blocked
-behavior and upstream owner, and file/link one narrow Engine request when
-that is authorized. Distinguish a missing mechanism or binding from a helper
-or documentation gap. Stop that dependent slice; continue independent work.
+`Directory.Build.props` owns the matched Engine SDK/runtime pair and `RustyWorlds`
+pins (`RustyEnginePackageVersion`, `WorldsVersion`, `WorldsSha256`), and imports
+`RustyWorlds.props` (copied unchanged from `rusty-worlds/crossroads/RustyWorlds.props`;
+do not edit it here). A `RustyWorlds` release is built for one exact Engine version,
+so all three pins move together from a `RustyWorlds` release page — do **not** run
+`rusty update` independently or advance `RustyEnginePackageVersion` alone (`NU1608`
+and `CheckRustyWorlds` fail mismatched pairs). After moving pins, run `rusty install`
+and `dotnet test tests/RustyRiders.Tests`. Keep exact versions in executable
+configuration and evidence, not duplicated in prose.
+
+For local co-development against a `rusty-worlds` checkout, pass `WorldsSource=<abs-path>`
+for a single build (never committed; checks refuse a committed local path). Normal
+development uses the matched runtime pack through `rusty dev`. NativeAOT is an
+explicit fidelity/release check. Do not make an adjacent Engine checkout a build
+dependency or modify it as part of downstream work.
+
+If a required mechanism is missing, verify the safe API (Engine and `RustyWorlds`),
+name the blocked behavior and upstream owner, and file/link one narrow upstream
+request when that is authorized. Distinguish a missing mechanism or binding from a
+helper or documentation gap. Stop that dependent slice; continue independent work.
 Do not conceal the gap with a local substitute, fake success, or proof-only path.
 
 ## Review and evidence

@@ -1,0 +1,39 @@
+name: check
+
+# Builds the product against its pinned Rusty Engine + Rusty Worlds pair and runs headless tests.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Get rusty and the pinned Engine
+        run: |
+          pin=$(sed -nE 's|.*<RustyEnginePackageVersion>(.*)</RustyEnginePackageVersion>.*|\1|p' Directory.Build.props)
+          curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/FuzzySlipper/rusty-engine/main/scripts/install-rusty.sh |
+            bash -s -- --version "$pin"
+          "$HOME/.local/bin/rusty" install
+
+      - name: Build product
+        run: "$HOME/.local/bin/rusty" build
+
+      - name: Run headless tests
+        run: dotnet test tests/RustyRiders.Tests/RustyRiders.Tests.csproj

@@ -1,8 +1,10 @@
 <Project>
   <PropertyGroup>
-    <!-- The one Engine SDK/runtime pair pin. `rusty install` installs it;
-         only `rusty update` changes it. -->
-    <RustyEnginePackageVersion>0.1.0-dev.0deddcc1a488</RustyEnginePackageVersion>
+    <!-- Matched Engine SDK/runtime pair and Rusty Worlds pins. All three move together from a
+         Rusty Worlds release page; never move RustyEnginePackageVersion independently. -->
+    <RustyEnginePackageVersion>0.1.0-dev.dd895a0a4483</RustyEnginePackageVersion>
+    <WorldsVersion>0.1.122-dev</WorldsVersion>
+    <WorldsSha256>d29f9d8e4d15d0d980b35099e6210dc6bb43ce9d839b096eeaad563f6e4cf7c5</WorldsSha256>
     <!-- The product `rusty dev` and `rusty build` run when no project is named. -->
     <RustyEngineProject>src/RustyRiders.Game/RustyRiders.Game.csproj</RustyEngineProject>
     <!-- Every restore, plain dotnet included, takes exactly the pinned SDK from
@@ -12,6 +14,18 @@
     <RustyEngineCache Condition="'$(RustyEngineCache)' == '' and '$(HOME)' != ''">$(HOME)/.cache/rusty-engine</RustyEngineCache>
     <RustyEngineCache Condition="'$(RustyEngineCache)' == ''">$(USERPROFILE)/.cache/rusty-engine</RustyEngineCache>
     <RestoreAdditionalProjectSources>$(RestoreAdditionalProjectSources);$(RustyEngineCache)/pairs/$(RustyEnginePackageVersion)/sdk-feed</RestoreAdditionalProjectSources>
+  </PropertyGroup>
+  <Import Project="RustyWorlds.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <Deterministic>true</Deterministic>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
   <Target Name="RequireRustyEnginePair" BeforeTargets="Restore;_GenerateRestoreGraph" Condition="!Exists('$(RustyEngineCache)/pairs/$(RustyEnginePackageVersion)/sdk-feed')">
     <Error Text="Rusty Engine pair $(RustyEnginePackageVersion) is not installed: run `rusty install` in this repository." />

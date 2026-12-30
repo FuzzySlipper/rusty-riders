@@ -80,24 +80,25 @@ changes to declared C#, UI, or content inputs rebuild and reload it. See
 Tuning held weapons and the arms in a running game is in
 [src/RustyRiders.Game/Held/README.md](src/RustyRiders.Game/Held/README.md).
 
-`Directory.Build.props` pins the exact SDK/runtime pair and names the product
-(`RustyEngineProject`) that `rusty dev` and `rusty build` run when no
-`--project` is given. `rusty install`
-downloads it once into the shared Engine cache, and later builds and runs work
-offline. No Engine source checkout is required.
+`Directory.Build.props` pins the exact Engine SDK/runtime pair and `RustyWorlds`
+release (`RustyEnginePackageVersion`, `WorldsVersion`, `WorldsSha256`), imports
+`RustyWorlds.props`, and names the product (`RustyEngineProject`) that `rusty dev`
+and `rusty build` run when no `--project` is given. `rusty install` downloads the
+Engine pair once into the shared Engine cache, and restore downloads and verifies
+the pinned `RustyWorlds` package automatically. No Engine or Worlds source checkout
+is required.
 
-To adopt the newest published pair deliberately:
+A `RustyWorlds` release is built for one exact Engine version, so all three lines
+move together from a `RustyWorlds` release page (never run `rusty update` on its own):
 
 ```bash
-rusty update
+rusty install
 rusty build
+dotnet test tests/RustyRiders.Tests/RustyRiders.Tests.csproj
 ```
 
-`rusty update` lists the release notes to read; include the changed
-`Directory.Build.props` in the resulting source change. This repository's
-`engine-pair` workflow does the same every six hours: it moves the pin only
-after the product builds and serves on the new pair, and otherwise opens an
-`engine-pair-update` issue with the build output and the notes to read. For an explicit
+To test against a local `rusty-worlds` checkout without committing a local path,
+pass `WorldsSource=/path/to/rusty-worlds` for that command. For an explicit
 NativeAOT fidelity/release check:
 
 ```bash
@@ -109,6 +110,7 @@ rusty build --aot
 | Path | Responsibility |
 | --- | --- |
 | `src/RustyRiders.Game/` | Ordinary safe C# product: level generation and stamping, gallery, walker, HUD facts, product metadata |
+| `tests/RustyRiders.Tests/` | Headless tests over `EngineTestHost` (no GPU, window, or art sync required) |
 | `src/ui/` | DOM companion: HUD and screens |
 | `content/levels/` | The old generator's chunks, layouts, styles, tilesets and tile templates as JSON |
 | `content/level.json`, `content/walker.json`, `content/gallery.json` | Which level to stamp, walker tuning, gallery exhibits |
@@ -120,7 +122,7 @@ rusty build --aot
 | `authoring/tools/held/` | First-person arms and held models: imports, held-motion bakes, arm clip packs |
 | `authoring/tools/review/` | A LAN web app for a human pass over an image folder (flag, keep, note, crop), and applying its results |
 | `scripts/` | Art sync and live held-tuning checks against a running game |
-| `Directory.Build.props` | Matched Engine SDK/runtime pin |
+| `Directory.Build.props`, `RustyWorlds.props` | Matched Engine SDK/runtime and `RustyWorlds` release pins |
 | `src/ui/README.md` | DOM companion: modules, facts and intents, the UI art |
 | `src/RustyRiders.Game/Held/README.md` | Tuning held weapons and the arms in a running game |
 | `authoring/tools/held/arm-clips/README.md` | Arm clip packs from humanoid motion |
