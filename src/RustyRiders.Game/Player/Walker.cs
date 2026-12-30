@@ -128,6 +128,9 @@ internal sealed class Walker : IDisposable
     internal MoveStep LastStep { get; private set; }
     internal RecoveryReport? LastRecovery { get; private set; }
     internal Barriers Barriers => barriers;
+    internal WalkGround Ground => ground;
+    internal float MaxSlopeRadians => tuning.MaximumSlopeDegrees * MathF.PI / 180f;
+    internal float? GroundUnder(Vector3 eyes) => ground.FloorUnder(eyes, 0f, FloorProbeDepth);
 
     /// <summary>Free flight via <see cref="FlyingView"/>: converted meshes do not collide, so walking cannot climb them.</summary>
     internal bool Flying => flying.IsUp;

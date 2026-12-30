@@ -1,4 +1,5 @@
 using RustyRiders.Game.Levels.Kit;
+using RustyWorlds.Developing;
 
 namespace RustyRiders.Game.Levels;
 
@@ -9,9 +10,12 @@ namespace RustyRiders.Game.Levels;
 /// </summary>
 internal sealed record LevelBlueprint(LevelPlan Plan, RoomPlan Rooms, KitRecipe? Kit, IReadOnlyList<DressingPlacement> Dressing, KitGeometry? Geometry)
 {
+    private static readonly Part blueprintPart = new("level-blueprint");
+
     /// <param name="kit">The world's kit recipe for a kit build (loaded on the update), or null.</param>
     internal static LevelBlueprint Make(LevelData data, LayoutDefinition layout, int seed, LevelRules rules, KitRecipe? kit)
     {
+        using Timing timed = blueprintPart.Time();
         float cellSize = data.Generator.CellSize;
         LevelPlan plan = LevelGenerator.Generate(data, layout, seed);
         RoomPlan rooms = new(plan, rules.Plan, cellSize, kit?.Rooms, seed);

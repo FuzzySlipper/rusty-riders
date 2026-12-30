@@ -22,6 +22,9 @@ internal sealed record HoldingDefinition(
 {
     internal const string Path = "held/hands.json";
 
+    private readonly Dictionary<string, HeldItemSpec> specCache = new(StringComparer.Ordinal);
+    private HeldItemSpec? emptySpecCache;
+
     public SwitchWhen SwitchWhen { get; set; } = SwitchWhen;
     public HandTimings Default { get; set; } = Default;
     public HandTimings Empty { get; set; } = Empty;
@@ -56,12 +59,12 @@ internal sealed record HoldingDefinition(
         }
     }
 
-    /// <summary>Builds a <see cref="HeldItemSpec"/> for <paramref name="itemId"/> (null for an empty hand).</summary>
+    /// <summary>Builds and caches a <see cref="HeldItemSpec"/> for <paramref name="itemId"/> (null for an empty hand).</summary>
     internal HeldItemSpec SpecOf(string? itemId, ItemCatalog items)
     {
         if (itemId is null)
         {
-            return new HeldItemSpec
+            return emptySpecCache ??= new HeldItemSpec
             {
                 Occupies = ActorHands.None,
                 LowerSeconds = Empty.LowerSeconds,
@@ -71,10 +74,13 @@ internal sealed record HoldingDefinition(
             };
         }
 
+        if (specCache.TryGetValue(itemId, out HeldItemSpec cached))
+            return cached;
+
         HandTimings timings = Weapons.TryGetValue(itemId, out HandTimings? custom) ? custom : Default;
         ItemDefinition? item = items.Item(itemId);
         ActorHands occupies = item?.Weapon?.TwoHanded == true ? ActorHands.Both : ActorHands.None;
-        return new HeldItemSpec
+        HeldItemSpec built = new()
         {
             Occupies = occupies,
             UsesSupport = timings.UsesSupport,
@@ -83,6 +89,8 @@ internal sealed record HoldingDefinition(
             RegripSeconds = timings.RegripSeconds,
             SwitchWhen = timings.SwitchWhen ?? SwitchWhen,
         };
+        specCache[itemId] = built;
+        return built;
     }
 
     /// <summary>Takes reloaded values from <paramref name="fresh"/> in place for live content reload.</summary>
@@ -95,6 +103,8 @@ internal sealed record HoldingDefinition(
         LowerPitchDegrees = fresh.LowerPitchDegrees;
         Weapons.Clear();
         foreach (var (id, timings) in fresh.Weapons) Weapons[id] = timings;
+        specCache.Clear();
+        emptySpecCache = null;
     }
 }
 

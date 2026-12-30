@@ -5,6 +5,8 @@ using RustyRiders.Game.Content;
 using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
+using RustyWorlds.Playing;
+using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Range;
 
@@ -114,6 +116,14 @@ internal sealed class RangeScene : IWalkScene
             }
             foreach (AppearanceFact prop in Props.Facts()) yield return prop;
         }
+    }
+
+    /// <summary>Adds every range console button to <paramref name="things"/> for <see cref="RustyWorlds.Developing.Jumps"/>.</summary>
+    internal void ListThings(List<Thing> things)
+    {
+        BodySize pedestal = new(0.35f, PedestalHeight + 0.2f);
+        foreach (RangeButton button in buttons)
+            things.Add(new Thing(button.Definition.Id, ThingKind.Something, button.Position, pedestal) { Name = button.Definition.Id });
     }
 
     public void Dispose()

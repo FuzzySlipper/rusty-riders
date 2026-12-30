@@ -110,9 +110,22 @@ internal sealed class RidersActions : IDisposable
     {
         foreach (ActionEvent happened in controls.Happened)
         {
-            // While flying, jump and crouch drive vertical flight in FlyingView rather than ground jumping/crouching.
-            if (walker.Flying && (happened.Action == walker.Input.Jump || happened.Action == walker.Input.Crouch || happened.Action == walker.Input.Sprint))
-                continue;
+            // While flying or following, jump/crouch drive vertical flight and wheel notches adjust fly speed or follow distance.
+            if (walker.Flying)
+            {
+                if (happened.Action == walker.Input.Jump || happened.Action == walker.Input.Crouch || happened.Action == walker.Input.Sprint)
+                    continue;
+                if (happened.Edge == ActionEdge.Pressed && happened.Action == RidersControls.PreviousWeapon)
+                {
+                    walker.FlyingView.Faster(1);
+                    continue;
+                }
+                if (happened.Edge == ActionEdge.Pressed && happened.Action == RidersControls.NextWeapon)
+                {
+                    walker.FlyingView.Faster(-1);
+                    continue;
+                }
+            }
             PlayerKey? key = ResolveKey(happened.Action, happened.Edge);
             if (key is not null) presses.Take(key, happened.Edge);
             if (shouldStop()) return true;

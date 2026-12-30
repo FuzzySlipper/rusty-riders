@@ -10,15 +10,27 @@ using RustyRiders.Game.Range;
 namespace RustyRiders.Game.Developer;
 
 /// <summary>
-/// Live-debug commands for the current level (Engine command catalog; `rusty dev --live-debug`): read its gameplay
-/// points, and developer overrides that stand the walker somewhere for inspection and playtests.
+/// Live-debug commands for Rift Riders' level generation, room plan, rift travel, scene switching and combat range
+/// (general teleporting, overlays, inspection and time controls live on <see cref="RustyWorlds.Developing"/> modules).
 /// </summary>
-internal sealed class LevelDebugCommands(Func<IWalkScene> scene, Walker walker, Func<string, string, int, string?> buildLevel,
-    Func<string, string?> setBuild, Func<(bool Building, string Last)> background, Action<string, string, int> travel,
-    Func<string> enterRange, Func<string> exitRange, Func<string> respawnRange, Func<string> resetRangeProps) : IDebugCommandModule
+internal sealed class LevelDebugCommands(
+    Func<IWalkScene> scene,
+    Walker walker,
+    Func<string, string, int, string?> buildLevel,
+    Func<string, string?> setBuild,
+    Func<int, string?> setSeed,
+    Func<string?, string?> setFloorTexture,
+    Func<(bool Building, string Last)> background,
+    Action<string, string, int> travel,
+    Func<string> returnToLevel,
+    Func<string> enterGallery,
+    Func<string> enterRange,
+    Func<string> exitRange,
+    Func<string> respawnRange,
+    Func<string> resetRangeProps,
+    Func<string> refillRangeArmory,
+    Func<string, string?> setWaitingWorld) : IDebugCommandModule
 {
-    private const float ApproachMetres = 4;
-
     [DebugCommand("riders.level.inspect", Description = "Read the current level's status, entry, arrival, rifts (with destinations), caches, resident spots and navigation.")]
     public DebugCommandResult Inspect()
     {
@@ -33,6 +45,24 @@ internal sealed class LevelDebugCommands(Func<IWalkScene> scene, Walker walker, 
     [DebugCommand("riders.dev.level", Description = "Developer override: build and enter a level of a tileset, layout and seed (layout ids contain spaces: quote them).")]
     public DebugCommandResult Level(string tileset, string layout, int seed) =>
         buildLevel(tileset, layout, seed) is { } refusal
+            ? DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, refusal)
+            : Inspect();
+
+    [DebugCommand("riders.dev.level.return", Description = "Developer override: return from the combat range or art gallery to the current level.")]
+    public DebugCommandResult ReturnToLevel() => DebugCommandResult.Success(returnToLevel());
+
+    [DebugCommand("riders.dev.gallery", Description = "Developer override: enter the converted-art gallery (G also toggles it).")]
+    public DebugCommandResult EnterGallery() => DebugCommandResult.Success(enterGallery());
+
+    [DebugCommand("riders.dev.seed", Description = "Developer override: rebuild the current level with an exact seed.")]
+    public DebugCommandResult Seed(int seed) =>
+        setSeed(seed) is { } refusal
+            ? DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, refusal)
+            : Inspect();
+
+    [DebugCommand("riders.dev.floor-texture", Description = "Developer override: rebuild the current level with a shell floor texture id, or 'default' for the tileset's own.")]
+    public DebugCommandResult FloorTexture(string textureId) =>
+        setFloorTexture(string.Equals(textureId, "default", StringComparison.OrdinalIgnoreCase) ? null : textureId) is { } refusal
             ? DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, refusal)
             : Inspect();
 
@@ -61,33 +91,6 @@ internal sealed class LevelDebugCommands(Func<IWalkScene> scene, Walker walker, 
             $"{route.Outcome}: visited {route.Visited}, path {route.Path.Length} cells, nearest {(route.NearestPresent ? $"{route.Nearest.X:0.0}, {route.Nearest.Y:0.0}, {route.Nearest.Z:0.0}" : "none")}"));
     }
 
-    [DebugCommand("riders.dev.rift", Description = "Developer override: stand a few metres in front of rift <index>, facing it, so walking forward enters it.")]
-    public DebugCommandResult GoToRift(int index)
-    {
-        if (scene() is not LevelScene level) return DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, "Not in a level.");
-        if (index < 0 || index >= level.Points.Rifts.Count)
-            return DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, $"Rifts are 0 to {level.Points.Rifts.Count - 1}.");
-        RiftPoint rift = level.Points.Rifts[index];
-        Vector3 face = new(MathF.Sin(rift.YawRadians), 0, MathF.Cos(rift.YawRadians));
-        Vector3 stand = level.Navigation.Nearest(rift.Feet + face * ApproachMetres) ?? rift.Feet + face * ApproachMetres;
-        walker.Place(stand, Walker.YawDegreesToward(stand, rift.Feet));
-        return DebugCommandResult.Success($"Standing at {Xyz(stand)[0]:0.0}, {Xyz(stand)[2]:0.0}, facing rift {index} to {rift.Destination?.Name ?? "return"}.");
-    }
-
-    [DebugCommand("riders.dev.goto", Description = "Developer override: stand at floor point (x, z) facing a yaw in degrees (0 faces -Z, 90 faces +X), for repeatable captures.")]
-    public DebugCommandResult GoTo(float x, float z, float yaw) => View(x, z, yaw, 0);
-
-    [DebugCommand("riders.dev.view", Description = "Developer override: as riders.dev.goto, looking up (positive pitch) or down by a pitch in degrees.")]
-    public DebugCommandResult View(float x, float z, float yaw, float pitch)
-    {
-        if (!float.IsFinite(x) || !float.IsFinite(z) || !float.IsFinite(yaw) || !float.IsFinite(pitch))
-            return DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, "The point, yaw and pitch must be finite numbers.");
-        Vector3 point = new(x, 0, z);
-        Vector3 stand = scene() is LevelScene level ? level.Navigation.Nearest(point) ?? point : point;
-        walker.Place(stand, yaw, pitch);
-        return DebugCommandResult.Success(FormattableString.Invariant($"Standing at {stand.X:0.0}, {stand.Y:0.0}, {stand.Z:0.0}."));
-    }
-
     [DebugCommand("riders.dev.travel", Description = "Developer override: stand in rift <index>, so the next update goes through it.")]
     public DebugCommandResult Travel(int index)
     {
@@ -97,14 +100,6 @@ internal sealed class LevelDebugCommands(Func<IWalkScene> scene, Walker walker, 
         RiftPoint rift = level.Points.Rifts[index];
         walker.Place(rift.Feet, walker.LookState.YawRadians * 180 / MathF.PI);
         return DebugCommandResult.Success($"Standing in rift {index} to {rift.Destination?.Name ?? "return"}.");
-    }
-
-    [DebugCommand("riders.dev.entry", Description = "Developer override: stand at the arrival point in front of the entry portal, facing into the level.")]
-    public DebugCommandResult GoToEntry()
-    {
-        if (scene() is not LevelScene level) return DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, "Not in a level.");
-        walker.Place(level.Points.Arrival, level.SpawnYawDegrees);
-        return DebugCommandResult.Success("Standing at the arrival point.");
     }
 
     [DebugCommand("riders.level.plan", Description = "Read the current level's room plan in glTF metres: its rooms (node, tags, cells, footprint bounds, kit family, ceiling), corridor cells, doorways (centre on the wall line, way into the room) and open area.")]
@@ -117,14 +112,6 @@ internal sealed class LevelDebugCommands(Func<IWalkScene> scene, Walker walker, 
                 [-room.Max.X, room.Min.Y], [-room.Min.X, room.Max.Y], room.Family?.Id ?? "", room.Height)).ToArray(), plan.CorridorCells,
                 plan.Doorways.Select(d => new DoorwayInspection([-d.Centre.X, d.Centre.Y], [-d.IntoRoom.X, d.IntoRoom.Y])).ToArray(), level.ShowPlan),
             DebugJson.Default.PlanInspection));
-    }
-
-    [DebugCommand("riders.dev.plan", Description = "Developer view: show (true) or hide (false) the room plan over the current level: rooms, corridors and doorways as coloured slabs.")]
-    public DebugCommandResult ShowPlan(bool show)
-    {
-        if (scene() is not LevelScene level) return DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, "Not in a level.");
-        level.ShowPlan = show;
-        return DebugCommandResult.Success(show ? $"Showing the plan: {level.Plan.Summary}." : "Plan hidden.");
     }
 
     [DebugCommand("riders.dev.build", Description = "Developer override: rebuild the current level as tiles, shells, sweeps or kit (as B cycles them).")]
@@ -145,11 +132,20 @@ internal sealed class LevelDebugCommands(Func<IWalkScene> scene, Walker walker, 
     [DebugCommand("riders.dev.range.reset", Description = "Combat test range: reset all physics clutter props to their starting stacks (same as pressing E on the amber console).")]
     public DebugCommandResult ResetRangeProps() => DebugCommandResult.Success(resetRangeProps());
 
+    [DebugCommand("riders.dev.range.armory", Description = "Combat test range: equip every weapon and refill health, charge and ammunition (same as pressing E on the blue console).")]
+    public DebugCommandResult RefillArmory() => DebugCommandResult.Success(refillRangeArmory());
+
     [DebugCommand("riders.dev.range.props", Description = "Combat test range: list every physics prop's position and linear speed.")]
     public DebugCommandResult RangeProps() =>
         scene() is RangeScene range
             ? DebugCommandResult.Success(string.Join("\n", range.Props.Describe()))
             : DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, "Not in the combat range.");
+
+    [DebugCommand("riders.dev.time.waits", Description = "Developer override: set waiting-world mode to 'on', 'off', or 'auto' (default: waits in combat scenes on foot).")]
+    public DebugCommandResult WaitingWorld(string mode) =>
+        setWaitingWorld(mode) is { } refusal
+            ? DebugCommandResult.Failure(DebugCommandStatus.InvalidArguments, refusal)
+            : DebugCommandResult.Success($"Waiting-world mode: {mode}.");
 
     private static float[] Xyz(Vector3 v) => [v.X, v.Y, v.Z];
 }

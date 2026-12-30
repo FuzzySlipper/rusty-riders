@@ -7,6 +7,7 @@ using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
 using RustyWorlds.Actors;
 using RustyWorlds.Between;
+using RustyWorlds.Developing;
 using RustyWorlds.Noticing;
 using RustyWorlds.Walking;
 
@@ -37,6 +38,9 @@ internal sealed class EnemyDirector : IDisposable
     private const int CorpsesKept = 16;
     private const float Flinch = .4f; // world seconds an enemy flinches when hurt
     private const float FlankPaceScale = 0.65f; // prowling/circling speed share so flankers keep clean separation
+    private static readonly Part decisionsPart = new("enemy-decisions");
+    private static readonly Part noticingPart = new("enemy-noticing");
+    private static readonly Part bodiesPart = new("enemy-bodies");
 
     private readonly IEngineContext engine;
     private readonly EnemyCatalog catalog;
@@ -108,11 +112,16 @@ internal sealed class EnemyDirector : IDisposable
     /// <summary>Retained corpses currently projected from the active <see cref="LevelRoster"/>.</summary>
     internal IReadOnlyList<Enemy> Corpses => actors is { Disposed: false } ? actors.CorpseEnemies : [];
     internal MeleeCircle? MeleeCircle => meleeCircle;
+    internal Wayfinder? Wayfinder => ways;
+    internal WalkGrid? WalkGrid => navigation?.Grid ?? rangeGrid;
     internal EnemyNoticing? Perception => noticing;
     internal Noticing? Noticing => noticing?.Noticing;
     internal Knowledge? Knowledge => noticing?.Knowledge;
     internal int AliveCount => actors is { Disposed: false } ? actors.LivingEnemies.Count : 0;
     internal bool Active => session is not null;
+    internal bool IsRange => rangeArea is not null;
+    internal float ChaseLeft => chaseLeft;
+    internal int Wave => wave;
 
     /// <summary>Binds this director to the active scene's <see cref="LevelRoster"/>, <see cref="CombatStrikes"/>, and live player movement cues.</summary>
     internal void Attach(
@@ -298,6 +307,7 @@ internal sealed class EnemyDirector : IDisposable
     internal void StepDecisions(float seconds)
     {
         if (seconds <= 0f || session is null || actors is null || actors.Disposed) return;
+        using Timing timed = decisionsPart.Time();
         walkStep++;
         if (rangeArea is null && navigation is not null)
         {
@@ -309,7 +319,7 @@ internal sealed class EnemyDirector : IDisposable
             rangeGrid?.Update();
         }
 
-        noticing?.Step(seconds, CurrentPlayerCue());
+        using (noticingPart.Time()) noticing?.Step(seconds, CurrentPlayerCue());
 
         bool playerAlive = actors.Ledger.FateOf(actors.Player) == Fate.Alive;
         Standing playerStanding = actors.Roster.StandingOf(actors.Player);
@@ -368,6 +378,7 @@ internal sealed class EnemyDirector : IDisposable
     internal void StepBodies(float seconds)
     {
         if (seconds <= 0f || session is null || actors is null || actors.Disposed) return;
+        using Timing timed = bodiesPart.Time();
         IReadOnlyList<Enemy> living = Roster;
         stepSnapshot.Clear();
         for (int i = 0; i < living.Count; i++) stepSnapshot.Add(living[i]);

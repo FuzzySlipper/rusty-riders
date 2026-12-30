@@ -37,6 +37,9 @@ internal sealed class EnemyMind : IMind, IExplains
     private int flankDirection;
     private int refugeAttempt;
     private (Vector3 To, Vector3 Threat, ulong UntilStep)? activeRefuge;
+    private Action<string, string?, string, Vector3?>? decisionObserver;
+    private string? observedChoice;
+    private Heart observedHeart = Heart.Steady;
 
     internal EnemyMind(ActorId actorId, EnemyKind kind, EnemyRole role, TacticChoice[] choices)
     {
@@ -70,6 +73,15 @@ internal sealed class EnemyMind : IMind, IExplains
     internal News? LastNews { get; private set; }
     internal int NewsCount { get; private set; }
     internal int FlankDirection => flankDirection;
+    internal bool IsObserved => decisionObserver is not null;
+
+    /// <summary>Subscribes or clears a live observer for <see cref="Following"/> decision reports (zero cost when null).</summary>
+    internal void ObserveDecisions(Action<string, string?, string, Vector3?>? observer)
+    {
+        decisionObserver = observer;
+        observedChoice = Chosen?.Name;
+        observedHeart = Heart;
+    }
 
     /// <summary>Flips flanking direction when a strafe direction hits a wall or obstacle.</summary>
     internal void FlipFlank() => flankDirection = -flankDirection;
@@ -81,6 +93,16 @@ internal sealed class EnemyMind : IMind, IExplains
             chooser.Happens();
         else if (was == Awareness.Knows && now != Awareness.Knows)
             chooser.Ends();
+        if (decisionObserver is { } tell && now != was)
+        {
+            string does = now switch
+            {
+                Awareness.Knows => "spotted player and engages",
+                Awareness.Uneasy => "grew uneasy and investigates",
+                _ => "returned to watch",
+            };
+            tell(does, null, does, null);
+        }
     }
 
     /// <summary>Notifies <see cref="Courage"/> when this enemy observes an ally fall or flee.</summary>
@@ -119,7 +141,24 @@ internal sealed class EnemyMind : IMind, IExplains
         Heart heartNow = StepCourage(seconds, woundsRatio, nearbyAllies, isSafe);
         TacticsSituation current = heartNow == situation.Heart ? situation : situation with { Heart = heartNow };
         chooser.Step(seconds, current, static s => s);
-        return Chosen;
+        TacticChoice? picked = Chosen;
+        if (decisionObserver is { } tell)
+        {
+            if (heartNow != observedHeart)
+            {
+                observedHeart = heartNow;
+                string heartDoes = $"heart {heartNow.ToString().ToLowerInvariant()}";
+                tell(heartDoes, courage?.Why(), heartDoes, null);
+            }
+            string? name = picked?.Name;
+            if (!string.Equals(name, observedChoice, StringComparison.Ordinal))
+            {
+                observedChoice = name;
+                if (name is not null)
+                    tell(name, chooser.Why(), name, activeRefuge?.To);
+            }
+        }
+        return picked;
     }
 
     /// <summary>

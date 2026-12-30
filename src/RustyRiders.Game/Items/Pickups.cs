@@ -2,6 +2,8 @@ using System.Numerics;
 using System.Text.Json.Serialization;
 using Rusty.Engine;
 using RustyRiders.Game.Content;
+using RustyWorlds.Playing;
+using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Items;
 
@@ -136,6 +138,18 @@ internal sealed class Pickups : IDisposable
     internal IEnumerable<string> Describe() =>
         caches.Select(c => FormattableString.Invariant($"cache at {c.At.X:0.0},{c.At.Z:0.0}{(c.Opened ? " (opened)" : "")}"))
             .Concat(lying.Select(l => FormattableString.Invariant($"{Named(l.Item, l.Count)} at {l.At.X:0.0},{l.At.Z:0.0}")));
+
+    /// <summary>Adds every cache and ground pickup to <paramref name="things"/> for <see cref="RustyWorlds.Developing.Jumps"/>.</summary>
+    internal void ListThings(List<Thing> things)
+    {
+        Vector3 cacheSize = Authored.Vector(tuning.CacheSize);
+        BodySize cacheBody = new(MathF.Max(cacheSize.X, cacheSize.Z) * 0.5f, cacheSize.Y);
+        for (int i = 0; i < caches.Count; i++)
+            things.Add(new Thing($"cache-{i}", ThingKind.Something, caches[i].At, cacheBody) { Name = $"cache-{i}" });
+        BodySize itemBody = new(tuning.ItemSize, tuning.ItemSize);
+        for (int i = 0; i < lying.Count; i++)
+            things.Add(new Thing($"pickup-{i}", ThingKind.Something, lying[i].At, itemBody) { Name = $"{lying[i].Item.Id}-{i}" });
+    }
 
     public void Dispose()
     {

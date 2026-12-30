@@ -32,6 +32,8 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
 
     private readonly PlayerVitals vitals;
     private readonly Dictionary<ActorId, PendingSpawn> pending = [];
+    private readonly Dictionary<string, ulong> spawnNumbers = new(StringComparer.Ordinal);
+    private readonly Dictionary<ActorId, string> actorNames = [];
     private readonly Dictionary<EnemyKind, TacticChoice[]> compiledTactics = new(ReferenceEqualityComparer.Instance);
     private readonly List<Enemy> livingEnemies = [];
     private readonly List<Enemy> corpseEnemies = [];
@@ -67,6 +69,7 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
 
         PlayerDoing = new Doing();
         Player = Ledger.Know(ActorOrigin.Named(PlayerName));
+        actorNames[Player] = PlayerName;
         Roster.Send(Player, Whereabouts.At(new Spot(Place, playerFeet, playerYaw)));
         Roster.Step(0);
     }
@@ -105,7 +108,9 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
     internal Enemy SpawnEnemy(EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, float yaw, EnemyRole role, BodySize body, bool settle = true)
     {
         ObjectDisposedException.ThrowIf(Disposed, this);
-        ActorId id = Roster.Make(ActorOrigin.Made(kind.Id, Place), new Spot(Place, feet, yaw));
+        ulong number = NextSpawnNumber(kind.Id);
+        ActorId id = Roster.Make(ActorOrigin.Made(kind.Id, Place, seed: number), new Spot(Place, feet, yaw));
+        actorNames[id] = $"{kind.Id}-{number}";
         Doing doing = new() { Guard = kind.Guard is not null ? new Guard() : null };
         TacticChoice[] choices = role == EnemyRole.Wanderer ? EnemyTactics.WanderList : TacticsFor(kind);
         EnemyMind mind = new(id, kind, role, choices);
@@ -114,8 +119,30 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         pending[id] = new PendingSpawn(new Body(body), side,
             new RiderActor(RiderRole.Enemy, kind.Name, enemy.Stats, doing, kind.EffectiveReels, enemy: enemy, guardConfig: kind.Guard));
         enemy.Stats.BindHealth(this, id);
-        if (settle) Roster.Step(Roster.Now);
+        if (settle) Settle();
         return enemy;
+    }
+
+    private ulong NextSpawnNumber(string kindId)
+    {
+        ulong next = spawnNumbers.GetValueOrDefault(kindId) + 1;
+        spawnNumbers[kindId] = next;
+        return next;
+    }
+
+    /// <summary>Stable unique one-word identifier for any actor in this scene (e.g. <c>player</c>, <c>ripper-1</c>, <c>training-dummy-1</c>).</summary>
+    internal string NameOf(ActorId who)
+    {
+        if (who == Player) return PlayerName;
+        if (actorNames.TryGetValue(who, out string? name)) return name;
+        if (!Disposed && Ledger.Knows(who))
+        {
+            ActorOrigin origin = Ledger.OriginOf(who);
+            name = origin.Kind == OriginKind.Made && origin.Seed > 0 ? $"{origin.Name}-{origin.Seed}" : origin.Name;
+            actorNames[who] = name;
+            return name;
+        }
+        return who.ToString();
     }
 
     private TacticChoice[] TacticsFor(EnemyKind kind)
@@ -129,14 +156,16 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
     internal TrainingDummy SpawnDummy(DummyDefinition definition, MechanicsDefinition mechanics, Vector3 feet, bool settle = true)
     {
         ObjectDisposedException.ThrowIf(Disposed, this);
-        ActorId id = Roster.Make(ActorOrigin.Made("training-dummy", Place), new Spot(Place, feet, 0f));
+        ulong number = NextSpawnNumber("training-dummy");
+        ActorId id = Roster.Make(ActorOrigin.Made("training-dummy", Place, seed: number), new Spot(Place, feet, 0f));
+        actorNames[id] = $"training-dummy-{number}";
         Doing doing = new();
         TrainingDummy dummy = new(id, definition, mechanics, feet, doing);
         pending[id] = new PendingSpawn(new Body(dummy.BodySize), RiderSides.Target,
             new RiderActor(RiderRole.Dummy, definition.Name, dummy.Stats, doing, RiderActor.DummyReels, dummy: dummy));
         dummy.Stats.BindHealth(this, id);
         dummies.Add(dummy);
-        if (settle) Roster.Step(Roster.Now);
+        if (settle) Settle();
         return dummy;
     }
 
@@ -240,7 +269,9 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
     /// <summary>Settles pending spawns, removals, and body clearances at the current timestamp.</summary>
     internal void Settle()
     {
-        if (!Disposed) Roster.Step(Roster.Now);
+        if (Disposed) return;
+        Roster.Step(Roster.Now);
+        SyncMovedBodies();
     }
 
     /// <summary>Finalizes a world step after actor movement and combat have run.</summary>
@@ -249,6 +280,7 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         if (Disposed) return;
         CheckVitals();
         Roster.Step(Roster.Now + MathF.Max(0f, seconds));
+        SyncMovedBodies();
     }
 
     /// <summary>Full allocation-free per-level step: advances awake effects, reconciles vitals, and steps <see cref="Roster"/>.</summary>
@@ -258,6 +290,29 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         AdvanceEffects(seconds);
         CheckVitals();
         Roster.Step(Roster.Now + MathF.Max(0f, seconds));
+        SyncMovedBodies();
+    }
+
+    /// <summary>Mirrors out-of-band <see cref="Roster.Send"/> placements (such as <c>jump.bring</c> / <c>jump.put</c>) onto enemy and dummy bodies without allocating.</summary>
+    private void SyncMovedBodies()
+    {
+        const float movedSq = 1e-4f;
+        for (int i = 0; i < livingEnemies.Count; i++)
+        {
+            Enemy enemy = livingEnemies[i];
+            if (Roster.PresenceOf(enemy.ActorId) == Presence.Away) continue;
+            Standing standing = Roster.StandingOf(enemy.ActorId);
+            if (Vector3.DistanceSquared(standing.Feet, enemy.Feet) > movedSq)
+                enemy.PlaceAt(standing.Feet, standing.Yaw);
+        }
+        for (int i = 0; i < dummies.Count; i++)
+        {
+            TrainingDummy dummy = dummies[i];
+            if (Roster.PresenceOf(dummy.ActorId) == Presence.Away) continue;
+            Standing standing = Roster.StandingOf(dummy.ActorId);
+            if (Vector3.DistanceSquared(standing.Feet, dummy.Feet) > movedSq)
+                dummy.PlaceAt(standing.Feet);
+        }
     }
 
     /// <summary>Removes all living, corpse and pending enemies from this roster without firing death callbacks.</summary>

@@ -103,6 +103,15 @@ internal sealed class Enemy : INamed
     internal float Pace => (float)pace.Value;
     internal float ActionTime => (float)actionTime.Value;
 
+    /// <summary>Places this enemy's physical body at a spot (e.g. after <c>jump.bring</c> or <c>jump.put</c>).</summary>
+    internal void PlaceAt(Vector3 feet, float yaw)
+    {
+        Centre = feet + Vector3.UnitY * half.Y;
+        Yaw = yaw;
+        Motion = default;
+        Waypoint = null;
+    }
+
     public string Name => Kind.Name;
     internal ActorStats Stats { get; }
     internal ActorId ActorId { get; }

@@ -12,7 +12,8 @@ internal sealed class TrainingDummy(ActorId actorId, DummyDefinition definition,
     private readonly Vector3 half = new(definition.Size[0] / 2, definition.Size[1] / 2, definition.Size[2] / 2);
 
     public string Name => definition.Name;
-    internal Vector3 Feet { get; } = feet;
+    internal Vector3 Feet { get; private set; } = feet;
+    internal void PlaceAt(Vector3 feet) => Feet = feet;
     internal BodySize BodySize => new(MathF.Min(half.X, half.Z), half.Y * 2f);
     internal Doing Doing { get; } = doing;
     internal bool Dead { get; set; }

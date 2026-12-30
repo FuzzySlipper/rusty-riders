@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using Rusty.Engine;
+using RustyWorlds.Developing;
 
 namespace RustyRiders.Game.Levels.Kit;
 
@@ -20,6 +21,7 @@ internal sealed class LevelKit : IGeneratedLevel
         IronSlot = 6, FlameCoreSlot = 7, SlotCount = 8;
     // Logical light and emitter ids, never reused while the process lives: the next level is built while the last still holds its own.
     private static ulong nextLightId = 1, nextEmitterId = 1;
+    private static readonly Part preparePart = new("kit-prepare");
 
     // Only what making the meshes needs is kept from the geometry: its builders go once their meshes are made.
     private readonly Vector3 origin, cell;
@@ -81,6 +83,7 @@ internal sealed class LevelKit : IGeneratedLevel
     internal bool Prepare(IEngineContext engine, double budgetSeconds)
     {
         if (ready) return true;
+        using Timing timed = preparePart.Time();
         long started = Stopwatch.GetTimestamp();
         if (waiting.Count > 0)
         {

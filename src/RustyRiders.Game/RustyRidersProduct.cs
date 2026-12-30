@@ -10,6 +10,7 @@ using RustyRiders.Game.Player;
 using RustyRiders.Game.Run;
 using RustyRiders.Game.Time;
 using RustyRiders.Game.Ui;
+using RustyWorlds.Developing;
 using RustyWorlds.Moving;
 using RustyWorlds.Time;
 
@@ -23,6 +24,9 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
 {
     private const string UiStreamId = "rusty-riders";
     private const string UiContract = "rusty.riders.hud";
+    private static readonly Part inputPart = new("input");
+    private static readonly Part snapshotPart = new("publish-snapshot");
+    private static readonly Part hudPart = new("publish-hud");
 
     private readonly IEngineContext engine;
     private readonly Scenes scenes;
@@ -32,6 +36,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private readonly Play play;
     private readonly Expedition run;
     private readonly RidersActions input;
+    private readonly RidersDeveloper developer;
     private readonly UiStream hud;
     private readonly UiFonts fonts;
     private double worldSeconds;
@@ -60,6 +65,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         timeTuning = TimeTuning.Load(engine);
         playTime = new PlayTime { Waits = scenes.CombatActive && !walker.Flying };
         RegisterPlayTime();
+        developer = new RidersDeveloper(engine, scenes, walker, play, playTime, () => worldSeconds, Publish);
         input = new RidersActions(
             engine,
             scenes,
@@ -90,6 +96,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     internal PlayTime PlayTime => playTime;
     internal TimeTuning TimeTuning => timeTuning;
     internal RidersActions Input => input;
+    internal RidersDeveloper Developer => developer;
     internal double WorldSeconds => worldSeconds;
     internal bool InMenu => inMenu;
     internal ActiveScreen OpenScreen => openScreen;
@@ -114,6 +121,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     public ProductUpdateResult Update(ProductUpdate update)
     {
         if (!started || paused || disposed) return ProductUpdateResult.None;
+        using Timings.Update timed = developer.BeginUpdate(update.Facts);
         ReloadHeld(update.ContentChanges);
         if (scenes.Advance())
         {
@@ -145,7 +153,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             SyncControlFocus();
             SyncPlayTimeMode();
             engine.GameplayTime.SetRate(playTime.Rate);
-            Publish();
+            Publish(worldHeld: !playTime.Goes, steps: 0, hostSeconds: hostSeconds);
             return ProductUpdateResult.None;
         }
 
@@ -159,7 +167,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             SyncPlayTimeMode();
             engine.GameplayTime.SetRate(playTime.Rate);
             play.Combat.Present(update.Facts.HostElapsedSeconds);
-            Publish(worldHeld: true);
+            Publish(worldHeld: true, steps: 0, hostSeconds: hostSeconds);
             return ProductUpdateResult.None;
         }
 
@@ -173,48 +181,51 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         // Consume update events split on InputEventKind.Clear so stick time is consumed at most once, edges dispatch
         // in chronological order through the single shared PlayerControls, and Clear cleanly suspends focus & presses.
         restarted = false;
-        walker.BeginInput(hostSeconds);
         StickFrame stickFrame = default;
         bool suspendedByClear = false;
-        ReadOnlySpan<ProductInputEvent> events = update.Input;
-        int sliceStart = 0;
-        for (int i = 0; i <= events.Length; i++)
+        using (inputPart.Time())
         {
-            bool isClear = i < events.Length && events[i].Kind == InputEventKind.Clear;
-            if (i < events.Length && !isClear) continue;
+            walker.BeginInput(hostSeconds);
+            ReadOnlySpan<ProductInputEvent> events = update.Input;
+            int sliceStart = 0;
+            for (int i = 0; i <= events.Length; i++)
+            {
+                bool isClear = i < events.Length && events[i].Kind == InputEventKind.Clear;
+                if (i < events.Length && !isClear) continue;
 
-            int sliceEnd = isClear ? i + 1 : i;
-            bool isLastSlice = sliceEnd == events.Length;
-            ReadOnlySpan<ProductInputEvent> slice = events[sliceStart..sliceEnd];
-            if (slice.Length > 0 || sliceStart == 0)
-            {
-                if (suspendedByClear)
+                int sliceEnd = isClear ? i + 1 : i;
+                bool isLastSlice = sliceEnd == events.Length;
+                ReadOnlySpan<ProductInputEvent> slice = events[sliceStart..sliceEnd];
+                if (slice.Length > 0 || sliceStart == 0)
                 {
-                    SyncControlFocus();
-                    suspendedByClear = false;
-                }
-                stickFrame = walker.ReadInputSlice(slice, consumeInterval: isLastSlice && !isClear, worldHeld: worldHeldBefore);
-                if (input.Dispatch(() => restarted || inMenu || openScreen != ActiveScreen.None || paused || scenes.Building))
-                {
-                    if (!restarted)
+                    if (suspendedByClear)
                     {
-                        SyncPlayTimeMode();
-                        engine.GameplayTime.SetRate(playTime.Rate);
-                        Publish();
+                        SyncControlFocus();
+                        suspendedByClear = false;
                     }
-                    return ProductUpdateResult.None;
+                    stickFrame = walker.ReadInputSlice(slice, consumeInterval: isLastSlice && !isClear, worldHeld: worldHeldBefore);
+                    if (input.Dispatch(() => restarted || inMenu || openScreen != ActiveScreen.None || paused || scenes.Building))
+                    {
+                        if (!restarted)
+                        {
+                            SyncPlayTimeMode();
+                            engine.GameplayTime.SetRate(playTime.Rate);
+                            Publish(worldHeld: !playTime.Goes, steps: 0, hostSeconds: hostSeconds);
+                        }
+                        return ProductUpdateResult.None;
+                    }
                 }
+                if (isClear)
+                {
+                    string reason = events[i].ClearReason == InputClearReason.FocusLoss ? "another window" : "the window";
+                    walker.SetFocus(ControlFocus.Suspended, input.Presses, reason);
+                    input.Lose(reason);
+                    moveMagnitude = 0f;
+                    sprinting = false;
+                    suspendedByClear = true;
+                }
+                sliceStart = sliceEnd;
             }
-            if (isClear)
-            {
-                string reason = events[i].ClearReason == InputClearReason.FocusLoss ? "another window" : "the window";
-                walker.SetFocus(ControlFocus.Suspended, input.Presses, reason);
-                input.Lose(reason);
-                moveMagnitude = 0f;
-                sprinting = false;
-                suspendedByClear = true;
-            }
-            sliceStart = sliceEnd;
         }
         if (restarted) return ProductUpdateResult.None;
 
@@ -231,7 +242,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
 
         SyncPlayTimeMode();
         bool building = scenes.Building; // the world holds, and nothing leaves the level, until the next is drawn
-        uint steps = playTime.Steps(update.Facts.AdmittedStepCount);
+        uint steps = developer.Steps(playTime, update.Facts.AdmittedStepCount, update.Facts.HostElapsedSeconds);
         uint stepped = 0;
         bool fell = false;
         for (uint i = 0; i < steps && playTime.Goes && !fell; i++)
@@ -255,14 +266,14 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         {
             run.Travel(level, rift);
             BeginBuildHold();
-            Publish();
+            Publish(worldHeld: true, steps: (int)stepped, hostSeconds: hostSeconds, passedWorldSeconds: stepped * delta);
             return ProductUpdateResult.None;
         }
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate);
         bool worldHeld = !playTime.Goes && stepped == 0;
         play.Combat.Present(update.Facts.HostElapsedSeconds);
-        Publish(worldHeld);
+        Publish(worldHeld, (int)stepped, hostSeconds, stepped * delta);
         return ProductUpdateResult.None;
     }
 
@@ -293,6 +304,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     {
         if (disposed) return;
         openScreen = ActiveScreen.None;
+        developer.OnRestart();
         play.ResetPlayer();
         EnterScene();
         started = true;
@@ -313,11 +325,27 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
 
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar)
     {
-        registrar.Register(new LevelDebugCommands(() => scenes.Current, walker, EnterLevel, RebuildAs, () => (scenes.Building, scenes.LastBuild), scenes.Travel,
-            EnterRange, ExitRange, () => play.RespawnRangeTargets(), () => play.ResetRangeProps()));
+        developer.Register(registrar);
+        registrar.Register(new LevelDebugCommands(
+            () => scenes.Current,
+            walker,
+            EnterLevel,
+            RebuildAs,
+            RebuildSeed,
+            RebuildFloorTexture,
+            () => (scenes.Building, scenes.LastBuild),
+            scenes.Travel,
+            ReturnToLevel,
+            EnterGallery,
+            EnterRange,
+            ExitRange,
+            () => play.RespawnRangeTargets(),
+            () => play.ResetRangeProps(),
+            () => play.RefillRangeArmory(),
+            SetWaitingWorldMode));
         registrar.Register(new PlayerDebugCommands(play.Vitals, walker, Publish));
         registrar.Register(new CombatDebugCommands(play.Combat, walker));
-        registrar.Register(new EnemyDebugCommands(play.Enemies, walker));
+        registrar.Register(new EnemyDebugCommands(play.Enemies));
         registrar.Register(new MemoryDebugCommands());
         registrar.Register(new ItemDebugCommands(play.Inventory, play.Pickups, play.Loot, play.Items, walker));
         HeldMotionDebugCommands motionViewer = new(play.Combat, Publish, play.Combat.LookUses());
@@ -330,6 +358,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     {
         if (disposed) return;
         disposed = true;
+        developer.Following.LetGo();
         input.Dispose();
         walker.Dispose();
         run.Dispose();
@@ -372,7 +401,8 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         return rate > 0d ? rate : 1d;
     }
 
-    private void SyncPlayTimeMode() => playTime.Waits = scenes.CombatActive && !walker.Flying;
+    private void SyncPlayTimeMode() =>
+        playTime.Waits = developer.WaitingWorldOverride ?? (scenes.CombatActive && !walker.Flying);
 
     private ControlFocus DesiredControlFocus() =>
         paused || scenes.Building ? ControlFocus.Suspended
@@ -478,6 +508,24 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         Publish();
     }
 
+    private string ReturnToLevel()
+    {
+        scenes.ReturnToLevel();
+        EnterScene();
+        LeaveMenu();
+        Publish();
+        return scenes.Current.Status;
+    }
+
+    private string EnterGallery()
+    {
+        scenes.EnterGallery();
+        EnterScene();
+        LeaveMenu();
+        Publish();
+        return scenes.Current.Status;
+    }
+
     private string EnterRange()
     {
         scenes.EnterRange(play.Mechanics);
@@ -509,6 +557,54 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         }
         EnterScene();
         LeaveMenu();
+        Publish();
+        return null;
+    }
+
+    private string? RebuildSeed(int seed)
+    {
+        if (!scenes.ShowingLevel) return "Not in a level.";
+        try
+        {
+            scenes.SetSeed(seed);
+        }
+        catch (Exception error) when (error is InvalidOperationException or EngineCallException)
+        {
+            return error.Message;
+        }
+        EnterScene();
+        Publish();
+        return null;
+    }
+
+    private string? RebuildFloorTexture(string? textureId)
+    {
+        if (!scenes.ShowingLevel) return "Not in a level.";
+        try
+        {
+            scenes.SetFloorTexture(textureId);
+        }
+        catch (Exception error) when (error is InvalidOperationException or EngineCallException)
+        {
+            return error.Message;
+        }
+        EnterScene();
+        Publish();
+        return null;
+    }
+
+    private string? SetWaitingWorldMode(string mode)
+    {
+        if (string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase))
+            developer.WaitingWorldOverride = null;
+        else if (string.Equals(mode, "on", StringComparison.OrdinalIgnoreCase))
+            developer.WaitingWorldOverride = true;
+        else if (string.Equals(mode, "off", StringComparison.OrdinalIgnoreCase))
+            developer.WaitingWorldOverride = false;
+        else
+            return "Waiting-world mode must be 'on', 'off', or 'auto'.";
+        SyncPlayTimeMode();
+        engine.GameplayTime.SetRate(playTime.Rate);
         Publish();
         return null;
     }
@@ -662,6 +758,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     {
         openScreen = ActiveScreen.None;
         run.EnterScene();
+        developer.OnSceneChanged();
         moveMagnitude = 0f;
         sprinting = false;
         playTime.Stop();
@@ -685,15 +782,25 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         engine.GameplayTime.SetRate(playTime.Rate);
     }
 
-    private void Publish() => Publish(!playTime.Goes);
+    private void Publish() => Publish(!playTime.Goes, steps: 0, hostSeconds: 0f, passedWorldSeconds: 0d);
 
-    private void Publish(bool worldHeld)
+    private void Publish(bool worldHeld, int steps = 0, float hostSeconds = 0f, double passedWorldSeconds = 0d)
     {
-        engine.Graphics.PublishSnapshot([.. scenes.Current.Facts, .. play.Facts()]);
-        play.Enemies.Animate(); // animation instances bind to bodies in the published snapshot
-        play.Combat.Animate(); // held motion tweens play over looks in the published snapshot
-        walker.Publish(worldSeconds, worldHeld);
-        engine.Ui.PublishProjection(new UiProjection(hud, Hud.Create(scenes.Current, walker, playTime, worldSeconds, play, run, fonts,
-            new MenuFacts(inMenu, hasPlayed, scenes.SceneId, engine.Host.Read().ExitAvailable, OpenScreenId))));
+        developer.Look(passedWorldSeconds, hostSeconds);
+        using (snapshotPart.Time())
+        {
+            if (scenes.Level is { } level)
+                level.ShowPlan = developer.IsPlanOverlayOn;
+            engine.Graphics.PublishSnapshot([.. scenes.Current.Facts, .. play.Facts()]);
+            play.Enemies.Animate(); // animation instances bind to bodies in the published snapshot
+            play.Combat.Animate(); // held motion tweens play over looks in the published snapshot
+            walker.Publish(worldSeconds, worldHeld);
+        }
+        developer.DrawOverlays(steps);
+        using (hudPart.Time())
+        {
+            engine.Ui.PublishProjection(new UiProjection(hud, Hud.Create(scenes.Current, walker, playTime, worldSeconds, play, run, fonts,
+                new MenuFacts(inMenu, hasPlayed, scenes.SceneId, engine.Host.Read().ExitAvailable, OpenScreenId))));
+        }
     }
 }

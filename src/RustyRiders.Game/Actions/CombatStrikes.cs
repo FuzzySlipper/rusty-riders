@@ -475,7 +475,7 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
         Hands = rider.Doing.IsUnderWay ? GuardHands.Taken : GuardHands.Free,
     };
 
-    private string NameOf(ActorId who) => actors.TryGetRider(who, out RiderActor rider) ? rider.Name : who.ToString();
+    private string NameOf(ActorId who) => actors.NameOf(who);
 
     private Vector3? OriginOfDeed(ulong deedId) => deeds.TryGetValue(deedId, out ActiveDeed? deed) ? deed.Origin : null;
 

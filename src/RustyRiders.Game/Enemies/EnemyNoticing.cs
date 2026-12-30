@@ -272,8 +272,8 @@ internal sealed class EnemyNoticing : INoticingRules, IKnowingRules
 
     public string Name(string id) =>
         string.Equals(id, PlayerSubjectId, StringComparison.Ordinal)
-            ? "Player"
-            : residentsById.TryGetValue(id, out Enemy? enemy) ? enemy.Name : id;
+            ? LevelRoster.PlayerName
+            : residentsById.TryGetValue(id, out Enemy? enemy) ? actors.NameOf(enemy.ActorId) : id;
 
     public string Time(double at) => string.Create(CultureInfo.InvariantCulture, $"{at:0.0} s");
 

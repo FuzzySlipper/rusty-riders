@@ -13,6 +13,7 @@ using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
 using RustyRiders.Game.Range;
+using RustyWorlds.Developing;
 using RustyWorlds.Playing;
 
 namespace RustyRiders.Game.Run;
@@ -25,6 +26,9 @@ namespace RustyRiders.Game.Run;
 internal sealed class Play : IDisposable
 {
     private const float UseDue = 1e-4f;
+    private static readonly Part stepPart = new("play-step");
+    private static readonly Part strikesPart = new("combat-strikes");
+    private static readonly Part walkerPart = new("walker-step");
 
     private readonly IEngineContext engine;
     private readonly Walker walker;
@@ -268,6 +272,14 @@ internal sealed class Play : IDisposable
         return msg;
     }
 
+    internal string RefillRangeArmory()
+    {
+        if (range is null) return "Not in the combat range.";
+        string notice = RefillArmory(range.Definition.Buttons.First(b => b.Action == RangeButtonAction.Armory).Notice);
+        if (notice.Length > 0) Combat.Announce(notice);
+        return notice;
+    }
+
     private string RefillArmory(string notice)
     {
         Combat.EquipAllAndRefill();
@@ -277,6 +289,7 @@ internal sealed class Play : IDisposable
     /// <summary>One world step: awake effects, <see cref="RustyWorlds.Holding.HeldHands"/>, enemy decisions, unified <see cref="CombatStrikes"/> step, single player character &amp; <see cref="RustyWorlds.Holding.BodyMotion"/> step, buffered blow cues, range physics, and roster settle. Returns whether the player fell.</summary>
     internal bool Step(float seconds, FpsInputFrame frame, bool jump)
     {
+        using Timing timed = stepPart.Time();
         if (useRemaining > 0f)
         {
             useRemaining -= seconds;
@@ -302,7 +315,7 @@ internal sealed class Play : IDisposable
             Combat.SyncAim();
             Combat.StepHands(seconds);
             Enemies.StepDecisions(seconds);
-            strikes?.Step(seconds);
+            using (strikesPart.Time()) strikes?.Step(seconds);
             Combat.StepHeld(seconds);
             Enemies.StepBodies(seconds);
         }
@@ -312,8 +325,9 @@ internal sealed class Play : IDisposable
             throw;
         }
 
-        walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet), push: Combat.TakePush(),
-            calm: Combat.CurrentCalm(Using, walker.OnFoot.Crouched));
+        using (walkerPart.Time())
+            walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet), push: Combat.TakePush(),
+                calm: Combat.CurrentCalm(Using, walker.OnFoot.Crouched));
         Combat.FlushStepCues();
 
         if (range is { } r)

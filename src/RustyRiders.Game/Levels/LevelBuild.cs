@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Rusty.Engine;
 using RustyRiders.Game.Levels.Kit;
+using RustyWorlds.Developing;
 
 namespace RustyRiders.Game.Levels;
 
@@ -13,6 +14,10 @@ namespace RustyRiders.Game.Levels;
 /// </summary>
 internal sealed class LevelBuild : IDisposable
 {
+    private static readonly Part scenePart = new("level-scene");
+    private static readonly Part settlePart = new("level-settle");
+    private static readonly Part preparePart = new("level-prepare");
+
     private readonly IEngineContext engine;
     private readonly PreparationJobs jobs;
     private readonly LevelRules rules;
@@ -88,7 +93,8 @@ internal sealed class LevelBuild : IDisposable
             job.Dispose();
             job = null;
             long making = Stopwatch.GetTimestamp();
-            scene = new LevelScene(engine, Settings, data, layout, Seed, rules, blueprint, deferred: true);
+            using (scenePart.Time())
+                scene = new LevelScene(engine, Settings, data, layout, Seed, rules, blueprint, deferred: true);
             sceneSeconds = Stopwatch.GetElapsedTime(making).TotalSeconds;
             settled = false;
             return null;
@@ -97,7 +103,9 @@ internal sealed class LevelBuild : IDisposable
         if (!settled)
         {
             long placing = Stopwatch.GetTimestamp();
-            if (!scene.Settle()) return null;
+            bool ready;
+            using (settlePart.Time()) ready = scene.Settle();
+            if (!ready) return null;
             pointsSeconds = Stopwatch.GetElapsedTime(placing).TotalSeconds;
             settled = true;
             if (!scene.Playable && attempts < rules.Points.LevelAttempts)
@@ -109,10 +117,12 @@ internal sealed class LevelBuild : IDisposable
             }
             return null;
         }
-        if (!scene.Prepare(budgetSeconds)) return null;
-        LevelScene ready = scene;
+        bool prepared;
+        using (preparePart.Time()) prepared = scene.Prepare(budgetSeconds);
+        if (!prepared) return null;
+        LevelScene readyScene = scene;
         scene = null;
-        return ready;
+        return readyScene;
     }
 
     private void Begin()

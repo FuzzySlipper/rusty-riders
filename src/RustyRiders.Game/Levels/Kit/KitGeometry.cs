@@ -1,5 +1,6 @@
 using System.Numerics;
 using Rusty.Engine;
+using RustyWorlds.Developing;
 
 namespace RustyRiders.Game.Levels.Kit;
 
@@ -28,6 +29,7 @@ internal sealed partial class KitGeometry
     // About this many triangles a band: a deferred create still copies its streams in the update (about 70 ms a million).
     private const int BandTriangles = 40_000;
     private static readonly PlanArea[] AllAreas = [PlanArea.Room, PlanArea.Corridor, PlanArea.Doorway];
+    private static readonly Part geometryPart = new("kit-geometry");
 
     private readonly RoomPlan plan;
     private readonly KitRecipe recipe;
@@ -37,6 +39,7 @@ internal sealed partial class KitGeometry
     /// <param name="seed">The level's seed, which lays the wall stones.</param>
     internal KitGeometry(RoomPlan plan, KitRecipe recipe, float cellSize, IReadOnlyList<DressingPlacement> dressing, int seed)
     {
+        using Timing timed = geometryPart.Time();
         long started = System.Diagnostics.Stopwatch.GetTimestamp(); // load-cost evidence only, never simulation time
         this.plan = plan;
         this.recipe = recipe;

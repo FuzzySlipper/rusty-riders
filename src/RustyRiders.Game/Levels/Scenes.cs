@@ -39,6 +39,7 @@ internal sealed class Scenes : IDisposable
     }
 
     internal IWalkScene Current { get; private set; }
+    internal LevelRules Rules => rules;
     internal LevelSettings Settings { get; private set; }
     internal int Seed { get; private set; }
     internal bool ShowingLevel => Current is LevelScene;
@@ -65,10 +66,20 @@ internal sealed class Scenes : IDisposable
     /// <summary>The tileset's next shell floor texture after the current one, then its own again, built in the background (developer key).</summary>
     internal void NextFloorTexture()
     {
-        string[] ids = ShellDefinition.Load(engine, Settings.Tileset)?.FloorTextures.Select(t => t.Id).ToArray() ?? [];
+        string[] ids = FloorTextureIds();
         int next = Array.IndexOf(ids, Settings.FloorTexture) + 1;
         Begin(Settings with { FloorTexture = next < ids.Length ? ids[next] : null }, Seed);
     }
+
+    /// <summary>Lists authored shell floor texture ids for the current tileset.</summary>
+    internal string[] FloorTextureIds() =>
+        ShellDefinition.Load(engine, Settings.Tileset)?.FloorTextures.Select(t => t.Id).ToArray() ?? [];
+
+    /// <summary>Rebuilds the current level with an explicit seed at once (developer override).</summary>
+    internal void SetSeed(int seed) => SwitchNow(Settings, seed);
+
+    /// <summary>Rebuilds the current level with a named shell floor texture (or null for default) at once (developer override).</summary>
+    internal void SetFloorTexture(string? textureId) => SwitchNow(Settings with { FloorTexture = textureId }, Seed);
 
     /// <summary>
     /// This update's share of a background build; true when it switched to the built level. A build that fails is
