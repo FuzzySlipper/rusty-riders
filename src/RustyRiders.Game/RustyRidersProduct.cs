@@ -250,7 +250,11 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             fell = play.Step(delta, frame, walker.JumpPending);
             worldSeconds += delta;
             stepped++;
-            if (!fell) input.Stepped(delta);
+            if (!fell)
+            {
+                developer.StepFollowedMind(delta);
+                input.Stepped(delta);
+            }
             playTime.Passed(delta);
         }
         if (stepped == 0)

@@ -41,6 +41,7 @@ internal sealed class RidersDeveloper
     private readonly HeldLandmarksOverlay heldLandmarks = new();
 
     private Inspector? inspector;
+    private Minds? minds;
     private RidersFollowed? followed;
 
     internal RidersDeveloper(
@@ -88,6 +89,7 @@ internal sealed class RidersDeveloper
     internal Following Following => following;
     internal Jumps Jumps => jumps;
     internal Inspector? Inspector => inspector;
+    internal Minds? Minds => minds;
     internal bool? WaitingWorldOverride { get; set; }
 
     /// <summary>Whether the room-plan overlay is currently switched on (allocation-free).</summary>
@@ -128,8 +130,16 @@ internal sealed class RidersDeveloper
     internal void OnRestart()
     {
         following.LetGo();
+        minds?.Follow(null);
         pace.Begin();
         meddling.Begin();
+    }
+
+    /// <summary>Records live mind decisions when <c>people.follow</c> is watching an actor; zero allocations while off.</summary>
+    internal void StepFollowedMind(float seconds)
+    {
+        if (minds is { Followed: not null })
+            minds.Step(seconds);
     }
 
     /// <summary>Advances the trailing follow camera before camera publication; no-op when nobody is followed.</summary>
@@ -153,7 +163,7 @@ internal sealed class RidersDeveloper
         registrar.Register(new OverlaysDebugModule(overlays));
         registrar.Register(new SlowDebugModule(timings));
         registrar.Register(new PaceDebugModule(pace, () => playTime));
-        registrar.Register(new InspectDebugModule(() => inspector, () => null));
+        registrar.Register(new InspectDebugModule(() => inspector, () => minds));
         registrar.Register(new FollowDebugModule(following));
         registrar.Register(new BlowsDebugModule(() => play.Strikes?.Log));
         registrar.Register(new JumpDebugModule(() => jumps, meddling));
@@ -166,11 +176,13 @@ internal sealed class RidersDeveloper
         if (play.Actors is not { Disposed: false } actors)
         {
             inspector = null;
+            minds = null;
             followed = null;
             return;
         }
 
-        List<IExplains> explainers = [new RidersExplains(actors, play.Combat)];
+        minds = new Minds(actors.Ledger, actors.Roster, new RidersMindRules(actors));
+        List<IExplains> explainers = [minds, new RidersExplains(actors, play.Combat)];
         if (play.Enemies.Noticing is { } noticing)
             explainers.Add(new WhatTheySense(noticing, WatcherIdOf(actors), EnemyNoticing.PlayerSubjectId));
         if (play.Enemies.Knowledge is { } knowledge)

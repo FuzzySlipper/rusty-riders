@@ -336,6 +336,7 @@ public sealed class DevelopingToolsTests
                 {
                     using (testPart.Time()) { }
                     developer.Steps(product.PlayTime, 1, RidersHost.FixedDelta);
+                    developer.StepFollowedMind((float)RidersHost.FixedDelta);
                     developer.Look(RidersHost.FixedDelta, (float)RidersHost.FixedDelta);
                     _ = developer.IsPlanOverlayOn;
                     developer.DrawOverlays(1);
@@ -349,6 +350,7 @@ public sealed class DevelopingToolsTests
                 {
                     using (testPart.Time()) { }
                     developer.Steps(product.PlayTime, 1, RidersHost.FixedDelta);
+                    developer.StepFollowedMind((float)RidersHost.FixedDelta);
                     developer.Look(RidersHost.FixedDelta, (float)RidersHost.FixedDelta);
                     _ = developer.IsPlanOverlayOn;
                     developer.DrawOverlays(1);
@@ -356,6 +358,88 @@ public sealed class DevelopingToolsTests
             }
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Assert.Equal(0L, allocated);
+        });
+    }
+
+    [Fact]
+    public void People_follow_records_live_enemy_decisions_for_inspect_and_stops_when_off()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            using RustyRidersProduct product = new(engine, new PreparationJobs());
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            RegisteredCommands commands = Collect(product);
+            InspectDebugModule people = commands.Module<InspectDebugModule>()!;
+
+            Vector3 spawnSpot = product.Scenes.Level!.Navigation.Nearest(
+                product.Walker.Feet + Vector3.Normalize(product.Walker.Forward with { Y = 0f }) * 8f)
+                ?? product.Walker.Feet;
+            Enemy chaser = product.Play.Enemies.SpawnAt("ripper", spawnSpot, EnemyRole.Chaser);
+            string chaserName = product.Play.Actors!.NameOf(chaser.ActorId);
+
+            // Start following the chaser and advance world time while holding T so it chooses and acts.
+            DebugCommandResult followed = people.Follow(chaserName);
+            Assert.True(followed.Succeeded, followed.Message);
+            Assert.Equal(chaser.ActorId, product.Developer.Minds!.Followed);
+
+            driver.Tick(0, RidersHost.KeyDown(KeyboardControl.KeyT));
+            for (int i = 0; i < 10; i++) driver.Tick(1);
+            driver.Tick(0, RidersHost.KeyUp(KeyboardControl.KeyT));
+
+            Assert.NotEmpty(product.Developer.Minds.Decided);
+            DebugCommandResult inspected = people.Inspect(chaserName);
+            Assert.True(inspected.Succeeded, inspected.Message);
+            Assert.Contains("go after player", inspected.Message, StringComparison.Ordinal);
+            Assert.Contains("because", inspected.Message, StringComparison.Ordinal);
+
+            // Turning people.follow off clears and stops recording subsequent decisions.
+            DebugCommandResult stopped = people.Follow("off");
+            Assert.True(stopped.Succeeded, stopped.Message);
+            Assert.Null(product.Developer.Minds.Followed);
+            Assert.Empty(product.Developer.Minds.Decided);
+
+            driver.Tick(0, RidersHost.KeyDown(KeyboardControl.KeyT));
+            for (int i = 0; i < 10; i++) driver.Tick(1);
+            driver.Tick(0, RidersHost.KeyUp(KeyboardControl.KeyT));
+
+            Assert.Empty(product.Developer.Minds.Decided);
+            DebugCommandResult afterOff = people.Inspect(chaserName);
+            Assert.True(afterOff.Succeeded, afterOff.Message);
+            Assert.DoesNotContain("go after player", afterOff.Message, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void Chase_page_damage_button_executes_valid_damage_kind_and_reduces_player_health()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            using RustyRidersProduct product = new(engine, new PreparationJobs());
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            RegisteredCommands commands = Collect(product);
+            MenuDebugModule menu = commands.Module<MenuDebugModule>()!;
+            PlayerDebugCommands playerCommands = commands.Module<PlayerDebugCommands>()!;
+
+            JsonObject chasePage = JsonNode.Parse(menu.Data("chase").Message)!.AsObject();
+            string damageCommand = CommandsIn(chasePage["lines"]!)
+                .Single(cmd => cmd.StartsWith("riders.dev.damage ", StringComparison.Ordinal));
+            string[] parts = damageCommand.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            Assert.Equal(3, parts.Length);
+            int amount = int.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
+            string kind = parts[2];
+            Assert.Equal("physical", kind);
+
+            double healthBefore = product.Play.Vitals.Health.Current;
+            DebugCommandResult result = playerCommands.Damage(amount, kind);
+            Assert.True(result.Succeeded, result.Message);
+            Assert.True(product.Play.Vitals.Health.Current < healthBefore,
+                $"Expected Chase page damage button '{damageCommand}' to reduce player health from {healthBefore}.");
         });
     }
 

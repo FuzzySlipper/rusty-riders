@@ -158,3 +158,26 @@ internal sealed class RidersFollowed(Inspector inspector, LevelRoster actors) : 
             to(new FollowedDecision(Now, does, why) { Kind = kind, Toward = toward }));
     }
 }
+
+/// <summary>
+/// Read-only <see cref="IMindRules"/> adapter for <see cref="Minds"/> decision history (<c>people.follow</c>):
+/// mirrors each enemy's live awareness of the player into <see cref="Knowing.Others"/> and leaves movement and
+/// combat execution owned by <see cref="EnemyDirector"/>.
+/// </summary>
+internal sealed class RidersMindRules(LevelRoster actors) : IMindRules
+{
+    public void Sense(ActorId who, Actor actor, List<Seen> others)
+    {
+        if (actors.Disposed
+            || actors.Roster.PresenceOf(actors.Player) == Presence.Away
+            || !actors.TryGetRider(who, out RiderActor rider)
+            || rider.Enemy is not { Awareness: Awareness.Knows })
+        {
+            return;
+        }
+        Standing playerStanding = actors.Roster.StandingOf(actors.Player);
+        others.Add(new Seen(actors.Player, playerStanding.Feet, true, Attitude.Hostile, actors.Ledger.FateOf(actors.Player)));
+    }
+
+    public void Carry(ActorId who, Actor actor, in Wish wish, float seconds) { }
+}

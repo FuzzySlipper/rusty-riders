@@ -132,7 +132,7 @@ internal sealed class RidersDeveloperPages(
 
         page.Under("Combat testing");
         page.Button("Spawn training dummy (3 m)", "riders.dev.dummy 3");
-        page.Button("Deal 15 melee damage", "riders.dev.damage 15 melee");
+        page.Button("Deal 15 physical damage", "riders.dev.damage 15 physical");
         page.Choice("Arm rig", play.Combat.View.Rig, ArmRigs.Ids.Select(id => (id, PageLines.Command("riders.dev.arms.rig", id))));
     });
 }
