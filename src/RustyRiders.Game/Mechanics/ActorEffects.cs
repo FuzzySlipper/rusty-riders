@@ -205,6 +205,16 @@ internal sealed class ActorEffects
     internal void End(LiveEffect effect, EffectEnd reason) => Settle(reason == EffectEnd.Expired
         ? component.Expire(effect.Instance) : component.Remove(effect.Instance), null);
 
+    /// <summary>
+    /// Clears scene-local <see cref="LiveEffect.By"/> attacker IDs when detaching from a disposed
+    /// <see cref="Actors.LevelRoster"/>, keeping every persistent effect and its remaining duration intact.
+    /// </summary>
+    internal void ClearSceneAttribution()
+    {
+        for (int i = 0; i < ordered.Count; i++)
+            ordered[i].By = null;
+    }
+
     /// <summary>Removes every effect: a reset actor bears none.</summary>
     internal void Clear()
     {

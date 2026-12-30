@@ -417,7 +417,8 @@ public sealed class WalkingTests
             WalkGrid grid = level.Navigation.Grid;
             WalkGround ground = new(new Barriers(engine.Spatial, level.Session));
             ulong[] grids = [grid.Id];
-            EnemyCrowd crowd = new([.. enemies.Roster]);
+            Enemy[] snap = [.. enemies.Roster];
+            EnemyCrowd crowd = new(() => snap);
             crowd.SetPlayer(new Walker(target.Entity, targetFeet, 0f, new BodySize(0.3f, 1.8f)));
             Wayfinder ways = new(ground, new WalkRules
             {

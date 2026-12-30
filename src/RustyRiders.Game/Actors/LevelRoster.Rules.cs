@@ -40,15 +40,31 @@ internal sealed partial class LevelRoster
         actor.Add(spawn.Rider.Stats.Stats);
         actor.Add(spawn.Rider);
         spawn.Rider.Stats.BindHealth(this, who);
+        if (spawn.Rider.Role == RiderRole.Enemy && spawn.Rider.Enemy is { } enemy)
+        {
+            livingEnemies.Add(enemy);
+            livingEnemyTargets.Add(enemy);
+        }
     }
 
     public RiderKept? Read(ActorId who, Actor actor, ActorOrigin origin) => null;
 
     public void Unmake(ActorId who, Actor actor)
     {
-        // Detach only the harm sink binding; run-persistent PlayerVitals stays intact across scene switches.
-        if (actor.TryGet(out RiderActor? rider))
-            rider.Stats.UnbindHealth(this);
+        // Detach the harm sink binding (clearing scene-local effect attributions) while keeping run-persistent vitals intact.
+        if (!actor.TryGet(out RiderActor? rider)) return;
+        rider.Stats.UnbindHealth(this);
+        if (rider.Role == RiderRole.Enemy && rider.Enemy is { } enemy)
+        {
+            livingEnemies.Remove(enemy);
+            livingEnemyTargets.Remove(enemy);
+            corpseEnemies.Remove(enemy);
+            if (!Disposed) onEnemyRemoved?.Invoke(enemy);
+        }
+        else if (rider.Role == RiderRole.Dummy && rider.Dummy is { } dummy)
+        {
+            dummies.Remove(dummy);
+        }
     }
 
     public Ground GroundAt(in Spot spot) => Ground.Ready;
@@ -80,6 +96,10 @@ internal sealed partial class LevelRoster
                     vitals.MarkDefeated();
                     break;
                 case RiderRole.Enemy when rider.Enemy is { } enemy:
+                    enemy.Dead = true;
+                    livingEnemies.Remove(enemy);
+                    livingEnemyTargets.Remove(enemy);
+                    corpseEnemies.Add(enemy);
                     onEnemyDied?.Invoke(enemy);
                     break;
                 case RiderRole.Dummy when rider.Dummy is { } dummy:

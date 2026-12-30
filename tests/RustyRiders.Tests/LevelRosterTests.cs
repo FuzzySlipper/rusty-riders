@@ -412,6 +412,15 @@ public sealed class LevelRosterTests
             ActorId[] enemiesBefore = [.. created.Play.Enemies.Roster.Select(e => e.ActorId)];
             Assert.NotEmpty(enemiesBefore);
 
+            // Apply enemy-sourced persistent effects (burning DoT + knocked-back) attributed to a level-1 enemy ActorId.
+            ActorId sourceEnemyId = enemiesBefore[0];
+            RiderEffect burning = created.Play.Mechanics.Effect("burning")!;
+            RiderEffect knockedBack = created.Play.Mechanics.Effect("knocked-back")!;
+            LiveEffect appliedBurn = created.Play.Vitals.Stats.Effects.Apply(burning, "enemy.level1/burn", created.Walker.Position, sourceEnemyId)!;
+            LiveEffect appliedKnockback = created.Play.Vitals.Stats.Effects.Apply(knockedBack, "enemy.level1/brute-slam", created.Walker.Position + Vector3.UnitZ, sourceEnemyId)!;
+            Assert.Equal(sourceEnemyId, appliedBurn.By);
+            Assert.Equal(sourceEnemyId, appliedKnockback.By);
+
             // Initiate real rift travel to a destination world (depth 0 -> 1).
             LevelScene level1 = created.Scenes.Level!;
             RiftPoint destRift = level1.Points.Rifts.First(r => r.Destination is not null);
@@ -465,14 +474,27 @@ public sealed class LevelRosterTests
                 Assert.True(secondActors.Roster.TryGet(secondActors.Player, out Actor? p2));
                 Assert.Same(product.Play.Vitals.Stats.Stats, p2.Get<StatsComponent>());
 
-                // Player health routing is wired to the new LevelRoster's Harm (not the disposed one).
-                int newHurts = 0;
-                secondActors.OnHurt += (who, _, _) => { if (who == secondActors.Player) newHurts++; };
+                // Enemy-sourced effects survive rift travel with remaining duration intact, but scene-local attacker IDs are cleared.
+                LiveEffect carriedBurn = Assert.Single(product.Play.Vitals.Stats.Effects.Active, e => e.Definition.Id == "burning");
+                LiveEffect carriedKnockback = Assert.Single(product.Play.Vitals.Stats.Effects.Active, e => e.Definition.Id == "knocked-back");
+                Assert.True(carriedBurn.Remaining > 0f);
+                Assert.True(carriedKnockback.Remaining > 0f);
+                Assert.Null(carriedBurn.By);
+                Assert.Null(carriedKnockback.By);
+
+                // Player health routing & periodic effect ticks use the new LevelRoster's Harm with null attribution (never stale IDs).
+                List<Blow> level2PlayerBlows = [];
+                secondActors.OnHurt += (who, blow, _) => { if (who == secondActors.Player) level2PlayerBlows.Add(blow); };
                 product.Play.Vitals.Stats.TakeDamage(new DamagePacket(5, "physical"), ActorStats.HealthTrack, "level2-hit");
-                Assert.Equal(1, newHurts);
+                Assert.Single(level2PlayerBlows);
                 Assert.Equal(expectedHealth - 5, product.Play.Vitals.Health.ValueInt);
 
-                // Switch to Combat Range (K), then Gallery (G), then back to Level (G): each rebuilds LevelRoster cleanly.
+                // Advance 0.6 s in level 2 so the carried burning DoT ticks through the new scene's Harm with By == null.
+                for (int i = 0; i < 36; i++) secondActors.Step(Dt);
+                Assert.Contains(level2PlayerBlows, b => b.Cause == "effect.burning" && b.By is null);
+
+                // Switch to Combat Range (K), land a real brute-slam knockback from a range enemy, then switch to Gallery (G):
+                // the effect survives into the Gallery without retaining the disposed range enemy's ActorId.
                 driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyK), RidersHost.KeyUp(KeyboardControl.KeyK)]);
                 Assert.True(product.Scenes.ShowingRange);
                 Assert.True(secondActors.Disposed);
@@ -482,6 +504,12 @@ public sealed class LevelRosterTests
                 Assert.Equal(LevelRoster.RangePlace, rangeActors.Place);
                 Assert.Equal(Presence.Awake, rangeActors.Roster.PresenceOf(rangeActors.Player));
                 Assert.True(product.Play.Enemies.AliveCount > 0);
+
+                Enemy rangeEnemy = product.Play.Enemies.Roster[0];
+                RiderEffect rangeKnockback = product.Play.Mechanics.Effect("knocked-back")!;
+                LiveEffect slamEffect = product.Play.Vitals.Stats.Effects.Apply(rangeKnockback, "enemy.brute/brute-slam", rangeEnemy.Feet, rangeEnemy.ActorId)!;
+                Assert.Equal(rangeEnemy.ActorId, slamEffect.By);
+                float slamRemainingBeforeGallery = slamEffect.Remaining;
 
                 driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyG), RidersHost.KeyUp(KeyboardControl.KeyG)]);
                 Assert.True(product.Scenes.ShowingGallery);
@@ -493,6 +521,9 @@ public sealed class LevelRosterTests
                 Assert.Equal(Presence.Awake, galleryActors.Roster.PresenceOf(galleryActors.Player));
                 Assert.Equal(0, product.Play.Enemies.AliveCount);
                 Assert.Equal(1, galleryActors.Roster.Awake.Length);
+                LiveEffect galleryKnockback = Assert.Single(product.Play.Vitals.Stats.Effects.Active, e => e.Definition.Id == "knocked-back");
+                Assert.Equal(slamRemainingBeforeGallery, galleryKnockback.Remaining, 3);
+                Assert.Null(galleryKnockback.By);
 
                 driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyG), RidersHost.KeyUp(KeyboardControl.KeyG)]);
                 Assert.True(product.Scenes.ShowingLevel);
@@ -584,6 +615,73 @@ public sealed class LevelRosterTests
 
             Assert.Equal(0L, allocated);
             Assert.Equal(totalAwake, actors.Roster.Awake.Length);
+        });
+    }
+
+    [Fact]
+    public void LevelRoster_projection_drives_EnemyView_and_Living_across_removal_death_and_corpse_clearance()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            LevelRoster actors = product.Play.Actors!;
+            EnemyDirector enemies = product.Play.Enemies;
+            enemies.SetChase(999f);
+            Assert.True(enemies.AliveCount >= 2, "Expected at least two residents in the level.");
+
+            Enemy toRemove = enemies.Roster[0];
+            Enemy toKill = enemies.Roster[1];
+            int countBefore = enemies.AliveCount;
+            ulong removedObjectId = 4_000_000UL + toRemove.ActorId.Value;
+
+            // Before removal, resident appears in LevelRoster, Enemies.Living, and EnemyView.Facts.
+            Assert.Contains(toRemove, actors.LivingEnemies);
+            Assert.Contains(toRemove, enemies.Living);
+            Assert.Contains(enemies.Facts(), f => f.ObjectId == removedObjectId);
+
+            // 1. Direct roster removal + settle without resetting EnemyDirector updates Living, Roster and EnemyView immediately.
+            actors.RemoveActor(toRemove.ActorId, "direct-removal");
+            actors.Settle();
+
+            Assert.Equal(Presence.Away, actors.Roster.PresenceOf(toRemove.ActorId));
+            Assert.False(actors.Ledger.Knows(toRemove.ActorId));
+            Assert.DoesNotContain(toRemove, actors.LivingEnemies);
+            Assert.DoesNotContain(toRemove, actors.CorpseEnemies);
+            Assert.DoesNotContain(toRemove, enemies.Living);
+            Assert.DoesNotContain(toRemove, enemies.Roster);
+            Assert.Equal(countBefore - 1, enemies.AliveCount);
+            Assert.DoesNotContain(enemies.Facts(), f => f.ObjectId == removedObjectId);
+            enemies.Animate();
+
+            // 2. Killing a resident drops it from Living while retaining it as a corpse in LevelRoster until ClearCorpse + Settle.
+            HarmDone lethal = actors.Harm.Hurt(toKill.ActorId, new Blow(toKill.Health + 50, "test-kill", actors.Player));
+            Assert.True(lethal.Died);
+            Assert.DoesNotContain(toKill, actors.LivingEnemies);
+            Assert.DoesNotContain(toKill, enemies.Living);
+            Assert.DoesNotContain(toKill, enemies.Roster);
+            Assert.Contains(toKill, actors.CorpseEnemies);
+            Assert.Contains(toKill, enemies.Corpses);
+            Assert.Equal(countBefore - 2, enemies.AliveCount);
+            actors.Settle();
+            Assert.Equal(Presence.Asleep, actors.Roster.PresenceOf(toKill.ActorId));
+            Assert.Contains(toKill, actors.CorpseEnemies);
+            Assert.Contains(toKill, enemies.Corpses);
+            enemies.Animate();
+
+            // 3. Clearing the corpse through LevelRoster removes it from CorpseEnemies, Enemies.Corpses and Ledger cleanly.
+            actors.ClearCorpse(toKill.ActorId);
+            actors.Settle();
+            Assert.Equal(Presence.Away, actors.Roster.PresenceOf(toKill.ActorId));
+            Assert.False(actors.Ledger.Knows(toKill.ActorId));
+            Assert.DoesNotContain(toKill, actors.CorpseEnemies);
+            Assert.DoesNotContain(toKill, enemies.Corpses);
+            Assert.DoesNotContain(enemies.Facts(), f => f.ObjectId == 4_000_000UL + toKill.ActorId.Value);
+            enemies.Animate();
         });
     }
 }

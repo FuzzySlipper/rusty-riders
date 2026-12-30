@@ -40,9 +40,8 @@ internal sealed class EnemyDirector : IDisposable
     private readonly Dictionary<string, CharacterControllerConfig> bodies = [];
     private readonly EnemyView view;
     private readonly Appearance bolt;
-    private readonly List<Enemy> enemies = [];
     private readonly List<Enemy> fallen = [];
-    private readonly List<Enemy> corpses = [];
+    private readonly List<Enemy> stepSnapshot = [];
     private readonly EnemyCrowd crowd;
     private readonly ulong[] grids = new ulong[1];
     private readonly IActionActor[] playerTarget = new IActionActor[1];
@@ -70,7 +69,7 @@ internal sealed class EnemyDirector : IDisposable
         this.catalog = catalog;
         this.actions = actions;
         this.mechanics = mechanics;
-        crowd = new EnemyCrowd(enemies);
+        crowd = new EnemyCrowd(() => actors is { Disposed: false } ? actors.LivingEnemies : []);
         CharacterControllerConfig baseline = engine.Spatial.DefaultCharacterControllerConfig();
         foreach (EnemyKind kind in catalog.Kinds)
         {
@@ -95,23 +94,23 @@ internal sealed class EnemyDirector : IDisposable
         bolt = engine.Graphics.CreatePrimitive(new PrimitiveAppearanceRequest(PrimitiveGeometry.Sphere, false, new Color(.6f, .9f, 1, 1)));
     }
 
-    /// <summary>The living enemies, for the player's actions to hit.</summary>
-    internal IReadOnlyList<IActionActor> Living => enemies;
-    /// <summary>The typed enemy roster, for inspection and tests.</summary>
-    internal IReadOnlyList<Enemy> Roster => enemies;
-    /// <summary>Retained corpses currently rendered in the scene.</summary>
-    internal IReadOnlyList<Enemy> Corpses => corpses;
+    /// <summary>The living enemies projected from the active <see cref="LevelRoster"/>, for the player's actions to hit.</summary>
+    internal IReadOnlyList<IActionActor> Living => actors is { Disposed: false } ? actors.LivingEnemyTargets : [];
+    /// <summary>The typed live enemy roster projected from the active <see cref="LevelRoster"/>.</summary>
+    internal IReadOnlyList<Enemy> Roster => actors is { Disposed: false } ? actors.LivingEnemies : [];
+    /// <summary>Retained corpses currently projected from the active <see cref="LevelRoster"/>.</summary>
+    internal IReadOnlyList<Enemy> Corpses => actors is { Disposed: false } ? actors.CorpseEnemies : [];
     internal MeleeCircle? MeleeCircle => meleeCircle;
-    internal int AliveCount => enemies.Count;
+    internal int AliveCount => actors is { Disposed: false } ? actors.LivingEnemies.Count : 0;
     internal bool Active => resolution is not null;
 
-    /// <summary>Binds this director to the active scene's <see cref="LevelRoster"/> harm and fate callbacks.</summary>
+    /// <summary>Binds this director to the active scene's <see cref="LevelRoster"/> harm, fate and removal callbacks.</summary>
     internal void Attach(LevelRoster? levelActors, Action<int>? targetCountChanged = null)
     {
-        actors?.SetEnemyHandlers(null, null);
+        actors?.SetEnemyHandlers(null, null, null);
         actors = levelActors;
         onTargetCountChanged = targetCountChanged;
-        actors?.SetEnemyHandlers(HandleHurt, HandleDied);
+        actors?.SetEnemyHandlers(HandleHurt, HandleDied, HandleRemoved);
     }
 
     /// <summary>Enemies that fell since this was last read (what they drop is the loot owner's).</summary>
@@ -180,11 +179,9 @@ internal sealed class EnemyDirector : IDisposable
     internal int RespawnRange()
     {
         if (rangeArea is not { } area) return 0;
-        RemoveAllFromRoster("respawn-range");
         ForgetAll();
-        enemies.Clear();
+        actors?.RemoveAllEnemies("respawn-range");
         fallen.Clear();
-        corpses.Clear();
         resolution?.Clear();
         view.RetireAll();
         actors?.Settle();
@@ -194,11 +191,11 @@ internal sealed class EnemyDirector : IDisposable
             float yaw = (float)(random.NextDouble() * Math.Tau);
             Enemy spawned = RequireRoster().SpawnEnemy(kind, mechanics, feet, yaw, EnemyRole.Wanderer, BodyFor(kind), settle: false);
             spawned.PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble()) * .5f;
-            enemies.Add(spawned);
         }
         actors?.Settle();
-        onTargetCountChanged?.Invoke(enemies.Count);
-        return enemies.Count;
+        int count = AliveCount;
+        onTargetCountChanged?.Invoke(count);
+        return count;
     }
 
     /// <summary>Spawns one enemy of <paramref name="kindId"/> at an exact foot point (for deterministic setups and tests).</summary>
@@ -206,8 +203,7 @@ internal sealed class EnemyDirector : IDisposable
     {
         EnemyKind kind = catalog.Kind(kindId);
         Enemy spawned = RequireRoster().SpawnEnemy(kind, mechanics, feet, yaw, role, BodyFor(kind), settle: true);
-        enemies.Add(spawned);
-        onTargetCountChanged?.Invoke(enemies.Count);
+        onTargetCountChanged?.Invoke(AliveCount);
         return spawned;
     }
 
@@ -219,7 +215,7 @@ internal sealed class EnemyDirector : IDisposable
     }
 
     /// <summary>One line per enemy: kind, role, awareness, pursuit state, melee turn, health and place relative to a point.</summary>
-    internal IEnumerable<string> Describe(Vector3 from) => enemies.Select(e => FormattableString.Invariant(
+    internal IEnumerable<string> Describe(Vector3 from) => Roster.Select(e => FormattableString.Invariant(
         $"{e.Entity} {e.Kind.Id} {e.Role}{(e.Aware ? " aware" : "")}{(e.Pursuit.State != PursuitState.Idle ? " " + e.Pursuit.State : "")}{(e.MeleeTurn is MeleeTurnKind.Slot or MeleeTurnKind.Wait ? " [" + e.MeleeTurn + "]" : "")} health {e.Health} at {e.Feet.X:0.0},{e.Feet.Z:0.0} ({Vector3.Distance(e.Feet, from):0.0} m){(e.User.Busy ? " " + e.User.Phase : "")}{(e.Waypoint is { } w ? $" → {w.X:0.0},{w.Z:0.0} ({e.Route})" : "")}"));
 
     /// <summary>No level (the gallery): no enemies and no chase.</summary>
@@ -272,9 +268,13 @@ internal sealed class EnemyDirector : IDisposable
         EnemyWalkingTuning walking = catalog.Chase.EffectiveWalking;
         PursuitSearch search = walking.ToSearch();
 
-        for (int i = 0; i < enemies.Count; i++)
+        IReadOnlyList<Enemy> living = Roster;
+        stepSnapshot.Clear();
+        for (int i = 0; i < living.Count; i++) stepSnapshot.Add(living[i]);
+
+        for (int i = 0; i < stepSnapshot.Count; i++)
         {
-            Enemy enemy = enemies[i];
+            Enemy enemy = stepSnapshot[i];
             enemy.HurtFor = MathF.Max(0f, enemy.HurtFor - seconds);
             if (!enemy.Alive) continue;
             if (enemy.Role == EnemyRole.Wanderer)
@@ -290,6 +290,7 @@ internal sealed class EnemyDirector : IDisposable
             if (enemy.User.Step(seconds) is { } landed && enemy.Alive)
                 resolution.Land(landed, enemy, enemy.User.Aim, playerTarget, enemy.User.Scale);
         }
+        stepSnapshot.Clear();
 
         resolution.Step(seconds, playerTarget);
         if (advanceEffects)
@@ -300,17 +301,17 @@ internal sealed class EnemyDirector : IDisposable
         playerTarget[0] = null!;
     }
 
-    /// <summary>Enemies (as their models, or boxes) and the fallen, and their shots, as they stand now.</summary>
+    /// <summary>Enemies (as their models, or boxes) and retained corpses projected from <see cref="LevelRoster"/>, and their shots.</summary>
     internal IEnumerable<AppearanceFact> Facts()
     {
         ulong id = FirstObjectId;
-        foreach (AppearanceFact body in view.Facts(enemies, corpses)) yield return body;
+        foreach (AppearanceFact body in view.Facts(Roster, Corpses)) yield return body;
         foreach (Projectile shot in resolution?.Projectiles ?? [])
             yield return new AppearanceFact(id++, false, 0, new Transform(shot.Position, Quaternion.Identity, new Vector3(.25f)), bolt, true, RenderLayer.Scene);
     }
 
-    /// <summary>Sets the models' clips; call after the snapshot holding their bodies is published.</summary>
-    internal void Animate() => view.Animate(enemies, corpses);
+    /// <summary>Sets the models' clips from the <see cref="LevelRoster"/> projection; call after the snapshot holding their bodies is published.</summary>
+    internal void Animate() => view.Animate(Roster, Corpses);
 
     /// <summary>Models or clips that did not open (those kinds are drawn as boxes).</summary>
     internal IReadOnlyList<string> Problems => view.Problems;
@@ -320,7 +321,8 @@ internal sealed class EnemyDirector : IDisposable
     {
         if (resolution is null) return ("", "");
         ChaseMessages text = catalog.Text;
-        string hostiles = enemies.Count == 0 ? "" : Template.Fill(text.Alive, ("count", enemies.Count));
+        int alive = AliveCount;
+        string hostiles = alive == 0 ? "" : Template.Fill(text.Alive, ("count", alive));
         if (rangeArea is not null) return ("", hostiles);
         string chase = chaseLeft > 0
             ? chaseLeft <= catalog.Chase.WarningSeconds ? text.Warning : Template.Fill(text.Chase, ("seconds", MathF.Ceiling(chaseLeft)))
@@ -386,8 +388,9 @@ internal sealed class EnemyDirector : IDisposable
         if (waveLeft > 0) return;
         ChaseTuning chase = catalog.Chase;
         int size = (int)MathF.Round(chase.WaveSize.At(depth) + chase.WaveGrowth * wave);
+        int alive = AliveCount;
         int spawned = 0;
-        for (int i = 0; i < size && enemies.Count < chase.MaximumAlive; i++)
+        for (int i = 0; i < size && alive + spawned < chase.MaximumAlive; i++)
         {
             Spawn(ChaseTuning.Pick(chase.WaveKinds, random), entry, EnemyRole.Chaser);
             spawned++;
@@ -404,7 +407,7 @@ internal sealed class EnemyDirector : IDisposable
         Vector3 at = around + new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle)) * reach;
         Vector3 feet = navigation!.Nearest(at) ?? around;
         float yaw = (float)(random.NextDouble() * Math.Tau);
-        enemies.Add(RequireRoster().SpawnEnemy(kind, mechanics, feet, yaw, role, BodyFor(kind), settle: false));
+        RequireRoster().SpawnEnemy(kind, mechanics, feet, yaw, role, BodyFor(kind), settle: false);
     }
 
     private void HandleHurt(Enemy enemy)
@@ -416,18 +419,21 @@ internal sealed class EnemyDirector : IDisposable
 
     private void HandleDied(Enemy enemy)
     {
-        enemy.Dead = true;
         Forget(enemy.Entity);
-        enemies.Remove(enemy);
         if (enemy.Role != EnemyRole.Wanderer) fallen.Add(enemy);
-        corpses.Add(enemy);
-        if (corpses.Count > CorpsesKept)
+        if (actors is { Disposed: false })
         {
-            Enemy oldest = corpses[0];
-            corpses.RemoveAt(0);
-            actors?.ClearCorpse(oldest.ActorId);
+            int excess = actors.CorpseEnemies.Count - CorpsesKept;
+            for (int i = 0; i < excess; i++)
+                actors.ClearCorpse(actors.CorpseEnemies[i].ActorId);
         }
-        onTargetCountChanged?.Invoke(enemies.Count);
+        onTargetCountChanged?.Invoke(AliveCount);
+    }
+
+    private void HandleRemoved(Enemy enemy)
+    {
+        Forget(enemy.Entity);
+        onTargetCountChanged?.Invoke(AliveCount);
     }
 
     // A resident notices the player it sees (within sight & FOV until already aware), hears within hearing, or when hurt.
@@ -629,28 +635,21 @@ internal sealed class EnemyDirector : IDisposable
 
     private void ForgetAll()
     {
-        for (int i = 0; i < enemies.Count; i++) Forget(enemies[i].Entity);
+        IReadOnlyList<Enemy> living = Roster;
+        for (int i = 0; i < living.Count; i++) Forget(living[i].Entity);
     }
 
     private void Clear()
     {
-        RemoveAllFromRoster("cleared");
         ForgetAll();
-        enemies.Clear();
+        actors?.RemoveAllEnemies("cleared");
         fallen.Clear();
-        corpses.Clear();
+        stepSnapshot.Clear();
         crowd.SetPlayer(null);
         playerTarget[0] = null!;
         view.Clear();
         resolution?.Clear();
         actors?.Settle();
-    }
-
-    private void RemoveAllFromRoster(string reason)
-    {
-        if (actors is null || actors.Disposed) return;
-        for (int i = 0; i < enemies.Count; i++) actors.RemoveActor(enemies[i].ActorId, reason);
-        for (int i = 0; i < corpses.Count; i++) actors.RemoveActor(corpses[i].ActorId, reason);
     }
 
     private LevelRoster RequireRoster() =>

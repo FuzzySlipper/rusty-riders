@@ -2,6 +2,7 @@ using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.Entities;
 using Rusty.Engine.Mechanics;
+using RustyRiders.Game.Actions;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Enemies;
 using RustyRiders.Game.Mechanics;
@@ -31,10 +32,14 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
 
     private readonly PlayerVitals vitals;
     private readonly Dictionary<ActorId, PendingSpawn> pending = [];
+    private readonly List<Enemy> livingEnemies = [];
+    private readonly List<IActionActor> livingEnemyTargets = [];
+    private readonly List<Enemy> corpseEnemies = [];
     private readonly List<TrainingDummy> dummies = [];
     private BodySize playerBody;
     private Action<Enemy>? onEnemyHurt;
     private Action<Enemy>? onEnemyDied;
+    private Action<Enemy>? onEnemyRemoved;
 
     internal LevelRoster(
         string place,
@@ -74,16 +79,23 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
     internal ActorId Player { get; }
     internal bool PlayerDefeated { get; private set; }
     internal bool Disposed { get; private set; }
+    /// <summary>Live enemies currently registered in this <see cref="LevelRoster"/>.</summary>
+    internal IReadOnlyList<Enemy> LivingEnemies => livingEnemies;
+    /// <summary>Live enemies projected as <see cref="IActionActor"/> targets for combat resolution.</summary>
+    internal IReadOnlyList<IActionActor> LivingEnemyTargets => livingEnemyTargets;
+    /// <summary>Fallen enemy corpses retained in this <see cref="LevelRoster"/> until cleared.</summary>
+    internal IReadOnlyList<Enemy> CorpseEnemies => corpseEnemies;
     internal IReadOnlyList<TrainingDummy> Dummies => dummies;
 
     /// <summary>Optional observers for hurt and fate transitions (diagnostics and tests).</summary>
     internal event Action<ActorId, Blow, double>? OnHurt;
     internal event Action<FateChange>? OnFateChanged;
 
-    internal void SetEnemyHandlers(Action<Enemy>? hurt, Action<Enemy>? died)
+    internal void SetEnemyHandlers(Action<Enemy>? hurt, Action<Enemy>? died, Action<Enemy>? removed = null)
     {
         onEnemyHurt = hurt;
         onEnemyDied = died;
+        onEnemyRemoved = removed;
     }
 
     /// <summary>Spawns an enemy (resident, chaser, or range wanderer) as a uniform <see cref="Roster"/> actor.</summary>
@@ -196,6 +208,18 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         Roster.Step(Roster.Now + MathF.Max(0f, seconds));
     }
 
+    /// <summary>Removes all living, corpse and pending enemies from this roster without firing death callbacks.</summary>
+    internal void RemoveAllEnemies(string reason)
+    {
+        if (Disposed) return;
+        for (int i = livingEnemies.Count - 1; i >= 0; i--)
+            RemoveActor(livingEnemies[i].ActorId, reason);
+        for (int i = corpseEnemies.Count - 1; i >= 0; i--)
+            RemoveActor(corpseEnemies[i].ActorId, reason);
+        foreach (KeyValuePair<ActorId, PendingSpawn> entry in pending.ToArray())
+            if (entry.Value.Rider.Role == RiderRole.Enemy) RemoveActor(entry.Key, reason);
+    }
+
     /// <summary>Removes a non-player actor out of play without firing death callbacks.</summary>
     internal void RemoveActor(ActorId who, string reason)
     {
@@ -217,6 +241,7 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
         Disposed = true;
         onEnemyHurt = null;
         onEnemyDied = null;
+        onEnemyRemoved = null;
         OnHurt = null;
         OnFateChanged = null;
         vitals.Stats.UnbindHealth(this);
@@ -230,6 +255,9 @@ internal sealed partial class LevelRoster : IActorMaker<RiderKept, RiderNotes>, 
             if (Ledger.Knows(who)) Roster.Remove(who, "scene-disposed");
         }
         pending.Clear();
+        livingEnemies.Clear();
+        livingEnemyTargets.Clear();
+        corpseEnemies.Clear();
         dummies.Clear();
         Roster.LeaveAll(Place);
         Roster.Step(Roster.Now);

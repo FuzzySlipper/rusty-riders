@@ -69,12 +69,13 @@ internal sealed class ActorStats
         healthTarget = target;
     }
 
-    /// <summary>Detaches health routing when the owning <see cref="LevelRoster"/> unmakes or disposes.</summary>
+    /// <summary>Detaches health routing and clears scene-local effect attacker IDs when the owning <see cref="LevelRoster"/> unmakes or disposes.</summary>
     internal void UnbindHealth(IHealthHarm sink)
     {
         if (!ReferenceEquals(healthHarm, sink)) return;
         healthHarm = null;
         healthTarget = ActorId.Nobody;
+        Effects.ClearSceneAttribution();
     }
 
     internal Stat Stat(string id) => Stats.GetStat(StatOf(id));
