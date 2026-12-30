@@ -3,6 +3,7 @@ using Rusty.Engine;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Content;
 using RustyRiders.Game.Mechanics;
+using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Enemies;
 
@@ -83,19 +84,61 @@ internal sealed record EnemyKindFile(EnemyKind[] Kinds);
 internal sealed record KindWeight(string Kind, int Weight);
 
 /// <summary>
+/// Optional RustyWorlds walking, separation, melee-circle and pursuit-search tuning for enemies. Every field carries a
+/// default so older chase files without a <c>walking</c> section remain valid.
+/// </summary>
+internal sealed record EnemyWalkingTuning(
+    int MeleeSlots = 4,
+    float BodyGap = 0.15f,
+    float MeleeGap = 0.1f,
+    float MeleeWaitMargin = 0.5f,
+    float MeleeApproach = 2.0f,
+    float MeleeKeepPace = 0.75f,
+    float MeleePatienceSeconds = 4.0f,
+    float SearchDistance = 6.0f,
+    float SearchStride = 2.0f,
+    float RetreatAside = 2.0f)
+{
+    internal static EnemyWalkingTuning Default { get; } = new();
+
+    internal void Validate()
+    {
+        const string path = ChaseTuning.Path;
+        Authored.Require(MeleeSlots >= 1, path, "walking.meleeSlots", "must be at least 1.");
+        Authored.AtLeast(path, "walking.bodyGap", BodyGap, 0);
+        Authored.AtLeast(path, "walking.meleeGap", MeleeGap, 0);
+        Authored.AtLeast(path, "walking.meleeWaitMargin", MeleeWaitMargin, 0);
+        Authored.AtLeast(path, "walking.meleeApproach", MeleeApproach, 0);
+        Authored.Positive(path, "walking.meleeKeepPace", MeleeKeepPace);
+        Authored.Positive(path, "walking.meleePatienceSeconds", MeleePatienceSeconds);
+        Authored.Positive(path, "walking.searchDistance", SearchDistance);
+        Authored.Positive(path, "walking.searchStride", SearchStride);
+        Authored.Positive(path, "walking.retreatAside", RetreatAside);
+    }
+
+    internal MeleeCircleTuning ToMeleeCircle() =>
+        new(MeleeSlots, MeleeGap, MeleeWaitMargin, MeleeApproach, MeleeKeepPace, MeleePatienceSeconds);
+
+    internal BodiesApartTuning ToBodiesApart() => new(Gap: BodyGap);
+
+    internal PursuitSearch ToSearch() => new(SearchDistance, SearchStride);
+}
+
+/// <summary>
 /// How a level's chase escalates, in world seconds. On arrival a timer of <see cref="ChaseSeconds"/> runs; then waves
 /// come through the entry portal, the first <see cref="WaveSize"/> strong and each later one <see cref="WaveGrowth"/>
 /// larger, <see cref="WaveSeconds"/> apart and each interval <see cref="WaveShrink"/> shorter (never below the curve's
 /// minimum), up to <see cref="MaximumAlive"/> enemies at once. Every curve takes the run's depth. Residents wait at each
 /// resident spot, <see cref="ResidentsPerSpot"/> to a spot. Enemies spawn within <see cref="SpawnSpread"/> metres of their
-/// point, re-plan their route every <see cref="RepathSeconds"/>, keep <see cref="Separation"/> metres from each other,
-/// and the HUD warns <see cref="WarningSeconds"/> before the chase begins.
+/// point, and the HUD warns <see cref="WarningSeconds"/> before the chase begins.
 /// </summary>
 internal sealed record ChaseTuning(DepthCurve ChaseSeconds, DepthCurve WaveSize, float WaveGrowth, DepthCurve WaveSeconds, float WaveShrink,
     int MaximumAlive, KindWeight[] WaveKinds, int ResidentsPerSpot, KindWeight[] ResidentKinds, float SpawnSpread, float RepathSeconds,
-    float Separation, float WarningSeconds)
+    float Separation, float WarningSeconds, EnemyWalkingTuning? Walking = null)
 {
     internal const string Path = "enemies/chase.json";
+
+    internal EnemyWalkingTuning EffectiveWalking => Walking ?? EnemyWalkingTuning.Default;
 
     internal void Validate(EnemyKind[] kinds)
     {
@@ -112,6 +155,7 @@ internal sealed record ChaseTuning(DepthCurve ChaseSeconds, DepthCurve WaveSize,
         Authored.Positive(Path, "repathSeconds", RepathSeconds);
         Authored.AtLeast(Path, "separation", Separation, 0);
         Authored.AtLeast(Path, "warningSeconds", WarningSeconds, 0);
+        EffectiveWalking.Validate();
 
         void Weights(string field, KindWeight[] weights)
         {
@@ -153,5 +197,6 @@ internal sealed record ChaseMessages(string Chase, string Wave, string Warning, 
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
 [JsonSerializable(typeof(EnemyKindFile))]
 [JsonSerializable(typeof(ChaseTuning))]
+[JsonSerializable(typeof(EnemyWalkingTuning))]
 [JsonSerializable(typeof(ChaseMessages))]
 internal sealed partial class EnemyJson : JsonSerializerContext;

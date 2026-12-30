@@ -1,10 +1,11 @@
 using System.Numerics;
 using Rusty.Engine;
+using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Levels;
 
 /// <summary>
-/// The level's Engine navigation: a planar projection derived from the session's collision for the body enemies walk
+/// The level's navigation: a <see cref="WalkGrid"/> derived from the session's collision for the body enemies walk
 /// with, and the queries other owners use on it. A query names live foot positions; the Engine resolves each to the
 /// nearest support within the tuning's snap. Routes are suggestions: character steps stay the authority for movement.
 /// Derived at once, or on Engine workers (a level built in the background): then it answers nothing until
@@ -12,11 +13,12 @@ namespace RustyRiders.Game.Levels;
 /// </summary>
 internal sealed class LevelNavigation
 {
-    private const ulong GridId = 1;
+    internal const ulong DefaultGridId = 1;
 
     private readonly IEngineContext engine;
     private readonly SpatialSession session;
     private readonly NavigationTuning tuning;
+    private readonly WalkGrid grid;
 
     /// <param name="deferred">Whether the grid is derived on the Engine's workers from the session's collision as it stands.</param>
     internal LevelNavigation(IEngineContext engine, SpatialSession session, NavigationTuning tuning, Vector3 floorMin, Vector3 floorMax, bool deferred)
@@ -32,7 +34,7 @@ internal sealed class LevelNavigation
         };
         CollisionNavigationConfig config = engine.Spatial.DefaultCollisionNavigationConfig() with
         {
-            GridId = GridId,
+            GridId = DefaultGridId,
             CellSize = tuning.CellSize,
             MaximumCells = tuning.MaximumCells,
             Character = character,
@@ -40,29 +42,32 @@ internal sealed class LevelNavigation
             DiagonalNeighbors = tuning.DiagonalNeighbors,
             SnapAcross = tuning.SnapAcrossMetres,
         };
-        Receipt = engine.Spatial.ReplaceCollisionNavigation(new CollisionNavigationReplaceRequest(session,
-            floorMin - Vector3.UnitY * tuning.BelowFloorMetres, floorMax + Vector3.UnitY * tuning.AboveFloorMetres, config, deferred));
+        grid = new WalkGrid(engine.Spatial, session, config);
+        grid.Derive(floorMin - Vector3.UnitY * tuning.BelowFloorMetres, floorMax + Vector3.UnitY * tuning.AboveFloorMetres, deferred);
     }
 
-    internal CollisionNavigationReplaceReceipt Receipt { get; private set; }
+    internal WalkGrid Grid => grid;
+    internal ulong GridId => grid.Id;
+    internal NavigationTuning Tuning => tuning;
+    internal uint QueryVisitedCells => tuning.QueryVisitedCells;
+    internal CollisionNavigationReplaceReceipt Receipt => grid.Installed;
+
+    /// <summary>Advances pending worker derivation and published cell rules; returns whether routes may have changed.</summary>
+    internal bool Update() => grid.Update();
 
     /// <summary>Whether the grid is derived and answers queries; a derivation the Engine refused fails the level.</summary>
     internal bool Installed()
     {
-        if (!Receipt.Pending) return true;
-        CollisionNavigationReadout read = engine.Spatial.ReadCollisionNavigation(new CollisionNavigationReadRequest(session, GridId));
-        if (read.Refused) throw new InvalidOperationException("The level's navigation could not be derived; the host log says why.");
-        if (read.Pending) return false;
-        Receipt = read.Installed;
-        return true;
+        if (grid.Usable) return true;
+        grid.Update();
+        if (grid.Usable) return true;
+        if (!grid.Pending)
+            throw new InvalidOperationException("The level's navigation could not be derived; the host log says why.");
+        return false;
     }
 
     internal string Summary => FormattableString.Invariant(
         $"nav {Receipt.WalkableCellCount} cells, {Receipt.ComponentCount} parts, {Receipt.DerivationMicroseconds / 1000.0:0} ms");
-
-    /// <summary>One bounded step from <paramref name="fromFeet"/> toward <paramref name="targetFeet"/> along the navigation.</summary>
-    internal NavigationStepResult Step(Vector3 fromFeet, Vector3 targetFeet, float maximumStep) =>
-        engine.Spatial.EvaluateNavigationStep(new NavigationStepRequest(session, fromFeet, targetFeet, maximumStep, tuning.QueryVisitedCells));
 
     /// <summary>
     /// The standing point navigation resolves a position to (the nearest support within the snap), or null when there is
@@ -70,7 +75,9 @@ internal sealed class LevelNavigation
     /// </summary>
     internal Vector3? Nearest(Vector3 position)
     {
-        NavigationStepResult result = Step(position, position, tuning.CellSize);
+        if (!grid.Usable) return null;
+        NavigationWaypointReadout result = engine.Spatial.EvaluateNavigationWaypoint(
+            new NavigationStepRequest(session, position, position, tuning.CellSize, tuning.QueryVisitedCells, grid.Id));
         return result.Outcome == NavigationPathOutcome.Reached ? result.NextWaypoint : null;
     }
 
@@ -80,5 +87,5 @@ internal sealed class LevelNavigation
     /// </summary>
     internal NavigationStepResult Route(Vector3 fromFeet, Vector3 targetFeet) =>
         engine.Spatial.EvaluateNavigationStep(new NavigationStepRequest(session, fromFeet, targetFeet, tuning.CellSize,
-            checked((uint)Math.Max(tuning.QueryVisitedCells, Receipt.WalkableCellCount))));
+            checked((uint)Math.Max(tuning.QueryVisitedCells, Receipt.WalkableCellCount)), grid.Id));
 }

@@ -4,21 +4,34 @@ using RustyRiders.Game.Actions;
 using RustyRiders.Game.Content;
 using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
+using RustyWorlds.Between;
+using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Enemies;
 
 /// <summary>
 /// A level's enemies and its chase: residents wait at the resident spots until they see or hear the player (or are
-/// hurt); after the chase timer, waves come through the entry portal, larger and more often each time, and always know
-/// where the player is. Each enemy routes over the level's navigation, keeps apart from the others, and fights with its
-/// kind's action through the shared pipeline. Everything advances only on the world seconds passed to <see cref="Step"/>.
+/// hurt), searching last-seen spots if line of sight breaks; after the chase timer, waves come through the entry portal,
+/// larger and more often each time, and always know where the player is. Navigation, body separation, pursuit and melee
+/// turn-taking run through <see cref="RustyWorlds.Walking"/> while each enemy's physical body advances via Engine
+/// character steps. Everything advances only on the world seconds passed to <see cref="Step"/>.
 /// </summary>
 internal sealed class EnemyDirector : IDisposable
 {
     private const ulong FirstEntity = 20_000;
     private const ulong FirstObjectId = 4_900_000; // shots; bodies are EnemyView's
-    private const float FaceTurn = MathF.PI * 4; // radians a second an enemy turns to face its target
+    private const float FaceTurn = MathF.PI * 4f; // radians a second an enemy turns toward its heading
     private const float WaypointReached = .6f;
+    private const float SearchArrivalRadius = 1.6f; // how close a ranged searcher gets to LastSeen before looking further
+    private const float GroundAcceleration = 40f;
+    private const float GroundBraking = 40f;
+    private const float RangeCellSize = 0.75f;
+    private const float RangeAgentRadius = 0.35f;
+    private const float RangeAgentHeight = 1.8f;
+    private const float RangeStepHeight = 0.4f;
+    private const uint RangeVisitedCells = 16_000;
+    private const int CorpsesKept = 16;
+    private const float Flinch = .4f; // world seconds an enemy flinches when hurt
 
     private readonly IEngineContext engine;
     private readonly EnemyCatalog catalog;
@@ -30,16 +43,24 @@ internal sealed class EnemyDirector : IDisposable
     private readonly List<Enemy> enemies = [];
     private readonly List<Enemy> fallen = [];
     private readonly List<Enemy> corpses = [];
-    private const int CorpsesKept = 16;
-    private const float Flinch = .4f; // world seconds an enemy flinches when hurt
+    private readonly EnemyCrowd crowd;
+    private readonly ulong[] grids = new ulong[1];
+    private readonly IActionActor[] playerTarget = new IActionActor[1];
     private ActionResolution? resolution;
     private LevelNavigation? navigation;
+    private WalkGrid? rangeGrid;
+    private Wayfinder? ways;
+    private MeleeCircle? meleeCircle;
+    private Pursuit? pursuit;
     private SpatialSession? session;
     private WanderArea? rangeArea;
     private Vector3 entry;
     private Random random = new(0);
     private int depth, wave;
     private float chaseLeft, waveLeft;
+    private float gridAgentRadius = RangeAgentRadius;
+    private uint queryVisitedCells = RangeVisitedCells;
+    private ulong walkStep;
     private ulong nextEntity = FirstEntity;
 
     internal EnemyDirector(IEngineContext engine, EnemyCatalog catalog, ActionCatalog actions, MechanicsDefinition mechanics)
@@ -48,14 +69,22 @@ internal sealed class EnemyDirector : IDisposable
         this.catalog = catalog;
         this.actions = actions;
         this.mechanics = mechanics;
+        crowd = new EnemyCrowd(enemies);
         CharacterControllerConfig baseline = engine.Spatial.DefaultCharacterControllerConfig();
         foreach (EnemyKind kind in catalog.Kinds)
         {
-            float radius = MathF.Min(kind.Look.Size[0], kind.Look.Size[2]) / 2;
+            float radius = MathF.Min(kind.Look.Size[0], kind.Look.Size[2]) / 2f;
             CharacterControllerConfig body = baseline with
             {
                 Shape = baseline.Shape with { StandingHeight = kind.Look.Size[1], CrouchedHeight = kind.Look.Size[1] * .6f, Radius = radius }, // enemies never crouch; the Engine wants a lower crouch
-                Ground = baseline.Ground with { ForwardSpeed = kind.Speed, BackwardSpeed = kind.Speed, StrafeSpeed = kind.Speed },
+                Ground = baseline.Ground with
+                {
+                    ForwardSpeed = kind.Speed,
+                    BackwardSpeed = kind.Speed,
+                    StrafeSpeed = kind.Speed,
+                    Acceleration = GroundAcceleration,
+                    Braking = GroundBraking,
+                },
                 Air = baseline.Air with { MaximumSpeed = kind.Speed, WishSpeedCap = kind.Speed },
             };
             engine.Spatial.ValidateCharacterControllerConfig(body);
@@ -67,6 +96,9 @@ internal sealed class EnemyDirector : IDisposable
 
     /// <summary>The living enemies, for the player's actions to hit.</summary>
     internal IReadOnlyList<IActionActor> Living => enemies;
+    /// <summary>The typed enemy roster, for inspection and tests.</summary>
+    internal IReadOnlyList<Enemy> Roster => enemies;
+    internal MeleeCircle? MeleeCircle => meleeCircle;
     internal int AliveCount => enemies.Count;
     internal bool Active => resolution is not null;
 
@@ -83,6 +115,7 @@ internal sealed class EnemyDirector : IDisposable
     {
         Clear();
         rangeArea = null;
+        rangeGrid = null;
         session = level.Session;
         navigation = level.Navigation;
         resolution = new ActionResolution(engine, level.Session, mechanics);
@@ -92,6 +125,8 @@ internal sealed class EnemyDirector : IDisposable
         chaseLeft = catalog.Chase.ChaseSeconds.At(depth);
         wave = 0;
         waveLeft = 0;
+        ConfigureWalking(level.Session, level.Navigation.Grid, level.Navigation.Tuning.AgentRadius,
+            level.Navigation.Tuning.AgentHeight, level.Navigation.QueryVisitedCells, withPursuit: true);
         foreach (Vector3 spot in level.Points.Residents)
             for (int i = 0; i < catalog.Chase.ResidentsPerSpot; i++)
                 Spawn(ChaseTuning.Pick(catalog.Chase.ResidentKinds, random), spot, EnemyRole.Resident);
@@ -106,6 +141,25 @@ internal sealed class EnemyDirector : IDisposable
         rangeArea = area;
         resolution = new ActionResolution(engine, rangeSession, mechanics);
         random = new Random(seed);
+
+        CharacterControllerConfig character = engine.Spatial.DefaultCharacterControllerConfig();
+        character = character with
+        {
+            Shape = character.Shape with { StandingHeight = RangeAgentHeight, Radius = RangeAgentRadius },
+            Surface = character.Surface with { MaximumStepHeight = RangeStepHeight },
+        };
+        CollisionNavigationConfig config = engine.Spatial.DefaultCollisionNavigationConfig() with
+        {
+            GridId = LevelNavigation.DefaultGridId,
+            CellSize = RangeCellSize,
+            Character = character,
+            MaximumDrop = RangeStepHeight,
+            DiagonalNeighbors = true,
+            SnapAcross = 4f,
+        };
+        rangeGrid = new WalkGrid(engine.Spatial, rangeSession, config);
+        rangeGrid.Derive(new Vector3(area.Min.X - 2f, -1f, area.Min.Y - 2f), new Vector3(area.Max.X + 2f, 4f, area.Max.Y + 2f));
+        ConfigureWalking(rangeSession, rangeGrid, RangeAgentRadius, RangeAgentHeight, RangeVisitedCells, withPursuit: false);
         RespawnRange();
     }
 
@@ -113,6 +167,7 @@ internal sealed class EnemyDirector : IDisposable
     internal int RespawnRange()
     {
         if (rangeArea is not { } area) return 0;
+        ForgetAll();
         enemies.Clear();
         fallen.Clear();
         corpses.Clear();
@@ -121,13 +176,22 @@ internal sealed class EnemyDirector : IDisposable
         foreach ((string kindId, Vector3 feet) in area.Spawns)
         {
             EnemyKind kind = catalog.Kind(kindId);
-            enemies.Add(new Enemy(nextEntity++, kind, mechanics, feet, EnemyRole.Wanderer)
+            enemies.Add(new Enemy(nextEntity++, kind, mechanics, feet, EnemyRole.Wanderer, BodyFor(kind))
             {
                 Yaw = (float)(random.NextDouble() * Math.Tau),
                 PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble()) * .5f,
             });
         }
         return enemies.Count;
+    }
+
+    /// <summary>Spawns one enemy of <paramref name="kindId"/> at an exact foot point (for deterministic setups and tests).</summary>
+    internal Enemy SpawnAt(string kindId, Vector3 feet, EnemyRole role, float yaw = 0f)
+    {
+        EnemyKind kind = catalog.Kind(kindId);
+        Enemy spawned = new(nextEntity++, kind, mechanics, feet, role, BodyFor(kind)) { Yaw = yaw };
+        enemies.Add(spawned);
+        return spawned;
     }
 
     /// <summary>Sets the time left before the chase begins (developer overrides); 0 brings the first wave at once.</summary>
@@ -137,9 +201,9 @@ internal sealed class EnemyDirector : IDisposable
         if (seconds <= 0) waveLeft = 0;
     }
 
-    /// <summary>One line per enemy: kind, role, awareness, health and where it stands relative to a point.</summary>
+    /// <summary>One line per enemy: kind, role, awareness, pursuit state, melee turn, health and place relative to a point.</summary>
     internal IEnumerable<string> Describe(Vector3 from) => enemies.Select(e => FormattableString.Invariant(
-        $"{e.Entity} {e.Kind.Id} {e.Role}{(e.Aware ? " aware" : "")} health {e.Stats.Track(ActorStats.HealthTrack).ValueInt} at {e.Feet.X:0.0},{e.Feet.Z:0.0} ({Vector3.Distance(e.Feet, from):0.0} m){(e.User.Busy ? " " + e.User.Phase : "")}{(e.Waypoint is { } w ? $" → {w.X:0.0},{w.Z:0.0} ({e.Route})" : "")}"));
+        $"{e.Entity} {e.Kind.Id} {e.Role}{(e.Aware ? " aware" : "")}{(e.Pursuit.State != PursuitState.Idle ? " " + e.Pursuit.State : "")}{(e.MeleeTurn is MeleeTurnKind.Slot or MeleeTurnKind.Wait ? " [" + e.MeleeTurn + "]" : "")} health {e.Health} at {e.Feet.X:0.0},{e.Feet.Z:0.0} ({Vector3.Distance(e.Feet, from):0.0} m){(e.User.Busy ? " " + e.User.Phase : "")}{(e.Waypoint is { } w ? $" → {w.X:0.0},{w.Z:0.0} ({e.Route})" : "")}"));
 
     /// <summary>No level (the gallery): no enemies and no chase.</summary>
     internal void Leave()
@@ -147,49 +211,83 @@ internal sealed class EnemyDirector : IDisposable
         Clear();
         resolution = null;
         navigation = null;
+        rangeGrid = null;
+        ways = null;
+        meleeCircle = null;
+        pursuit = null;
         rangeArea = null;
         session = null;
     }
 
     /// <summary>
-    /// Advances the chase, every enemy's senses, route, body and action, and their shots, by world seconds.
-    /// <paramref name="player"/> is who they hunt and hit.
+    /// Advances the chase, every enemy's senses, pursuit/walking step, physical body and action, and their shots, by
+    /// admitted world seconds. <paramref name="player"/> is who they hunt and hit.
     /// </summary>
     internal void Step(float seconds, IActionActor player)
     {
-        if (resolution is null || session is null) return;
-        if (rangeArea is null && navigation is not null) Escalate(seconds);
-        Vector3 target = player.Position;
-        foreach (Enemy enemy in enemies.ToArray())
+        if (seconds <= 0f || resolution is null || session is null) return;
+        walkStep++;
+        if (rangeArea is null && navigation is not null)
         {
+            navigation.Update();
+            Escalate(seconds);
+        }
+        else
+        {
+            rangeGrid?.Update();
+        }
+
+        // Release any enemy killed since the last step (e.g. by the player's action) before living enemies claim melee turns.
+        for (int i = 0; i < enemies.Count; i++)
+            if (!enemies[i].Alive) Forget(enemies[i].Entity);
+
+        SpatialEntityCollider playerBox = player.Hitbox;
+        Vector3 playerFeet = new((playerBox.Min.X + playerBox.Max.X) * .5f, playerBox.Min.Y, (playerBox.Min.Z + playerBox.Max.Z) * .5f);
+        float playerRadius = MathF.Max(0.1f, MathF.Min(playerBox.Max.X - playerBox.Min.X, playerBox.Max.Z - playerBox.Min.Z) * .5f);
+        float playerHeight = MathF.Max(0.2f, playerBox.Max.Y - playerBox.Min.Y);
+        crowd.SetPlayer(player.Alive ? new Walker(player.Entity, playerFeet, 0f, new BodySize(playerRadius, playerHeight)) : null);
+        playerTarget[0] = player;
+
+        EnemyWalkingTuning walking = catalog.Chase.EffectiveWalking;
+        PursuitSearch search = walking.ToSearch();
+
+        for (int i = 0; i < enemies.Count; i++)
+        {
+            Enemy enemy = enemies[i];
             enemy.Stats.Effects.Advance(seconds);
-            enemy.HurtFor = MathF.Max(0, enemy.HurtFor - seconds);
-            if (!enemy.Alive) continue;
-            Sense(enemy, player);
+            enemy.HurtFor = MathF.Max(0f, enemy.HurtFor - seconds);
+            if (!enemy.Alive)
+            {
+                Forget(enemy.Entity);
+                continue;
+            }
             if (enemy.Role == EnemyRole.Wanderer)
             {
+                SenseHurt(enemy);
                 MoveWanderer(enemy, seconds);
                 continue;
             }
-            ActionDefinition action = actions.Action(enemy.Kind.Action)!;
-            float distance = Vector3.Distance(Planar(enemy.Feet), Planar(target));
-            bool sees = resolution.Clear(enemy.Eye, player.Eye);
-            if (enemy.Aware) Face(enemy, target, seconds);
-            if (enemy.Aware && player.Alive && !enemy.Stats.Effects.Stunned && enemy.User.Readiness(action) == ActionRefusal.None
-                && distance <= enemy.Kind.AttackRange && sees)
-                enemy.User.Begin(action, Vector3.Normalize(player.Eye - enemy.Eye), (float)enemy.Stats.Stat(ActorStats.ActionTimeStat).Value);
-            Move(enemy, target, distance, sees, seconds);
+
+            float distance = PlanarDistance(enemy.Feet, playerFeet);
+            bool sees = player.Alive && resolution.Clear(enemy.Eye, player.Eye);
+            bool noticed = Sense(enemy, player, playerFeet, distance, sees);
+            StepHostile(enemy, player, playerFeet, playerRadius, distance, sees, noticed, seconds, walking, search);
             if (enemy.User.Step(seconds) is { } landed && enemy.Alive)
-                resolution.Land(landed, enemy, enemy.User.Aim, [player], enemy.User.Scale);
+                resolution.Land(landed, enemy, enemy.User.Aim, playerTarget, enemy.User.Scale);
         }
-        resolution.Step(seconds, [player]);
-        foreach (Enemy enemy in enemies.Where(e => !e.Alive).ToArray())
+
+        resolution.Step(seconds, playerTarget);
+        for (int i = enemies.Count - 1; i >= 0; i--)
         {
-            enemies.Remove(enemy);
+            Enemy enemy = enemies[i];
+            if (enemy.Alive) continue;
+            Forget(enemy.Entity);
+            enemies.RemoveAt(i);
             if (enemy.Role != EnemyRole.Wanderer) fallen.Add(enemy);
             corpses.Add(enemy);
         }
         if (corpses.Count > CorpsesKept) corpses.RemoveRange(0, corpses.Count - CorpsesKept);
+        playerTarget[0] = null!;
     }
 
     /// <summary>Enemies (as their models, or boxes) and the fallen, and their shots, as they stand now.</summary>
@@ -222,8 +320,48 @@ internal sealed class EnemyDirector : IDisposable
 
     public void Dispose()
     {
+        Clear();
         view.Dispose();
         bolt.Dispose();
+    }
+
+    private void ConfigureWalking(SpatialSession walkSession, WalkGrid grid, float agentRadius, float agentHeight, uint visitedCells, bool withPursuit)
+    {
+        grids[0] = grid.Id;
+        gridAgentRadius = agentRadius;
+        queryVisitedCells = visitedCells;
+        walkStep = 0;
+
+        EnemyWalkingTuning walking = catalog.Chase.EffectiveWalking;
+        WalkGround ground = new(new Barriers(engine.Spatial, walkSession));
+        StandInSearch standIn = new(Rings: 6, Level: 1.5f);
+        WalkGrid[] gridList = [grid];
+        Wayfinder finder = new(ground, new WalkRules
+        {
+            KeepApart = new BodiesApart(crowd, walking.ToBodiesApart()),
+            Footing = new Footing(ground, gridList, standIn, within: 0f, againAfter: 0),
+            WayOut = new NearestOut(ground, gridList, standIn),
+            Backoff = new WalkBackoff(First: 8, Most: 64),
+        });
+        ways = finder;
+        if (withPursuit)
+        {
+            meleeCircle = new MeleeCircle(walking.ToMeleeCircle(),
+                (target, place, radius) => finder.Reaches(target.Feet, place, new BodySize(radius, agentHeight), grids));
+            pursuit = new Pursuit(finder, meleeCircle);
+        }
+        else
+        {
+            meleeCircle = null;
+            pursuit = null;
+        }
+    }
+
+    private BodySize BodyFor(EnemyKind kind)
+    {
+        float radius = MathF.Min(kind.Look.Size[0], kind.Look.Size[2]) / 2f;
+        float height = kind.Look.Size[1];
+        return new BodySize(radius, height) { WalksIn = radius > gridAgentRadius ? gridAgentRadius : null };
     }
 
     // The chase timer, then waves through the entry portal, each larger and sooner than the last.
@@ -248,117 +386,186 @@ internal sealed class EnemyDirector : IDisposable
     {
         EnemyKind kind = catalog.Kind(kindId);
         float angle = (float)(random.NextDouble() * Math.Tau), reach = (float)random.NextDouble() * catalog.Chase.SpawnSpread;
-        Vector3 at = around + new Vector3(MathF.Cos(angle), 0, MathF.Sin(angle)) * reach;
+        Vector3 at = around + new Vector3(MathF.Cos(angle), 0f, MathF.Sin(angle)) * reach;
         Vector3 feet = navigation!.Nearest(at) ?? around;
-        enemies.Add(new Enemy(nextEntity++, kind, mechanics, feet, role) { Yaw = (float)(random.NextDouble() * Math.Tau) });
+        enemies.Add(new Enemy(nextEntity++, kind, mechanics, feet, role, BodyFor(kind)) { Yaw = (float)(random.NextDouble() * Math.Tau) });
     }
 
-    // A resident notices the player it can see within its sight and field of view, or hears within its hearing, or that hurts it.
-    // A range wanderer still flinches when hurt, but never alerts, chases or attacks.
-    private void Sense(Enemy enemy, IActionActor player)
+    private static bool SenseHurt(Enemy enemy)
     {
-        int health = enemy.Stats.Track(ActorStats.HealthTrack).ValueInt;
-        if (health < enemy.LastHealth && enemy.LastHealth != int.MaxValue)
-        {
-            if (enemy.Role != EnemyRole.Wanderer) enemy.Aware = true;
-            enemy.HurtFor = Flinch;
-        }
+        int health = enemy.Health;
+        bool hurtNow = health < enemy.LastHealth && enemy.LastHealth != int.MaxValue;
+        if (hurtNow) enemy.HurtFor = Flinch;
         enemy.LastHealth = health;
-        if (enemy.Role == EnemyRole.Wanderer || enemy.Aware) return;
-        Vector3 to = player.Position - enemy.Position;
-        float distance = to.Length();
-        if (distance <= enemy.Kind.Hearing) { enemy.Aware = true; return; }
-        if (distance > enemy.Kind.Sight) return;
-        Vector3 facing = new(MathF.Sin(enemy.Yaw), 0, -MathF.Cos(enemy.Yaw));
-        float cosine = Vector3.Dot(Vector3.Normalize(to with { Y = 0 }), facing);
-        if (cosine >= MathF.Cos(enemy.Kind.FieldOfViewDegrees * MathF.PI / 360) && resolution!.Clear(enemy.Eye, player.Eye)) enemy.Aware = true;
+        return hurtNow;
     }
 
-    // Turns the enemy toward a point at a bounded rate.
-    private static void Face(Enemy enemy, Vector3 target, float seconds)
+    // A resident notices the player it sees (within sight & FOV until already aware), hears within hearing, or when hurt.
+    // A wave chaser always knows where the living player is.
+    private static bool Sense(Enemy enemy, IActionActor player, Vector3 playerFeet, float distance, bool sees)
     {
-        Vector3 to = target - enemy.Position;
-        if (to.X * to.X + to.Z * to.Z < 1e-4f) return;
-        float want = MathF.Atan2(to.X, -to.Z);
-        float turn = MathF.IEEERemainder(want - enemy.Yaw, MathF.Tau);
-        enemy.Yaw += Math.Clamp(turn, -FaceTurn * seconds, FaceTurn * seconds);
-    }
-
-    // Closes along its route (or backs off, for a kind that keeps its distance), standing still while it acts or is stunned.
-    private void Move(Enemy enemy, Vector3 target, float distance, bool sees, float seconds)
-    {
-        Vector3 wish = Vector3.Zero;
-        bool acting = enemy.User.Busy || enemy.Stats.Effects.Stunned;
-        if (enemy.Aware && !acting)
+        bool hurtNow = SenseHurt(enemy);
+        if (!player.Alive) return false;
+        if (enemy.Role == EnemyRole.Chaser)
         {
-            if (enemy.Kind.KeepAway > 0 && distance < enemy.Kind.KeepAway && sees) wish = Planar(enemy.Feet - target);
-            else if (distance > enemy.Kind.AttackRange * .85f || !sees) wish = Route(enemy, target, seconds);
+            enemy.Aware = true;
+            return true;
         }
-        foreach (Enemy other in enemies)
+        bool heard = distance <= enemy.Kind.Hearing;
+        bool spotted = false;
+        if (sees && distance <= enemy.Kind.Sight)
         {
-            if (other == enemy || !other.Alive) continue;
-            Vector3 apart = Planar(enemy.Feet - other.Feet);
-            float gap = apart.Length();
-            if (gap > 1e-3f && gap < catalog.Chase.Separation) wish += apart / gap * (1 - gap / catalog.Chase.Separation);
-        }
-        float pace = (float)enemy.Stats.Pace;
-        Vector2 movement = Vector2.Zero;
-        float heading = enemy.Yaw;
-        if (wish.LengthSquared() > 1e-4f)
-        {
-            heading = MathF.Atan2(wish.X, -wish.Z);
-            movement = new Vector2(0, MathF.Min(1, wish.Length()) * pace);
-        }
-        CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(session!, enemy.Centre, enemy.Motion, default,
-            ReadOnlyMemory<CharacterObstacle>.Empty, ReadOnlyMemory<CharacterMeshInstance>.Empty, bodies[enemy.Kind.Id],
-            new CharacterControllerCommand(movement, heading, false, false, false, enemy.Stats.Effects.KnockbackVelocity(enemy.Feet), Vector3.Zero,
-                seconds, ++enemy.Sequence)));
-        enemy.Centre = receipt.Transform.Translation;
-        enemy.Motion = receipt.Motion;
-        if (!enemy.Aware && movement != Vector2.Zero) enemy.Yaw = heading;
-    }
-
-    // A range wanderer strolls calmly between random points inside its authored area, pausing briefly at each.
-    private void MoveWanderer(Enemy enemy, float seconds)
-    {
-        Vector3 wish = Vector3.Zero;
-        if (rangeArea is { } area && !enemy.Stats.Effects.Stunned && enemy.HurtFor <= 0)
-        {
-            if (enemy.PauseLeft > 0)
+            if (enemy.Aware)
             {
-                enemy.PauseLeft = MathF.Max(0, enemy.PauseLeft - seconds);
-                if (enemy.PauseLeft <= 0) enemy.Waypoint = PickWanderPoint(area);
+                spotted = true;
             }
             else
             {
-                enemy.Waypoint ??= PickWanderPoint(area);
-                Vector3 to = Planar(enemy.Waypoint.Value - enemy.Feet);
-                if (to.Length() < WaypointReached)
+                Vector3 to = (playerFeet - enemy.Feet) with { Y = 0f };
+                spotted = to.LengthSquared() <= 1e-6f
+                    || Vector3.Dot(Vector3.Normalize(to), Facing.Forward(enemy.Yaw)) >= MathF.Cos(enemy.Kind.FieldOfViewDegrees * MathF.PI / 360f);
+            }
+        }
+        if (hurtNow || heard || spotted)
+        {
+            enemy.Aware = true;
+            return true;
+        }
+        // If Aware was enabled before Pursuit recorded a target, seed LastSeen once so it searches from there.
+        return enemy.Aware && enemy.Pursuit.Target is null;
+    }
+
+    private void StepHostile(Enemy enemy, IActionActor player, Vector3 playerFeet, float playerRadius, float distance,
+        bool sees, bool noticed, float seconds, EnemyWalkingTuning walking, PursuitSearch search)
+    {
+        ActionDefinition action = actions.Action(enemy.Kind.Action)!;
+        bool acting = enemy.User.Busy || enemy.Stats.Effects.Stunned;
+        bool ready = !acting && player.Alive && enemy.User.Readiness(action) == ActionRefusal.None;
+        bool melee = enemy.Kind.KeepAway <= 0f;
+
+        PursuitMove move;
+        if (melee)
+        {
+            move = PursuitMove.Chase;
+        }
+        else if (acting)
+        {
+            move = PursuitMove.Hold;
+        }
+        else if (noticed && sees && distance < enemy.Kind.KeepAway)
+        {
+            move = PursuitMove.Retreat;
+        }
+        else if (noticed && sees && distance <= enemy.Kind.AttackRange)
+        {
+            move = PursuitMove.Hold;
+        }
+        else
+        {
+            move = PursuitMove.Chase;
+        }
+
+        // Ranged enemies prioritize backing out of KeepAway unless cornered (Blocked or held still by a niche),
+        // since their action cooldown expires during recovery and shooting immediately would pin them at close range.
+        bool cornered = enemy.Pursuit.State == PursuitState.Blocked
+            || (enemy.Pursuit.State == PursuitState.Retreat && enemy.WalkKind == WalkKind.Stay);
+        bool mayStrike = ready && (move != PursuitMove.Retreat || cornered);
+
+        // While searching for an unseen target, cap Reach so ranged kinds walk close to LastSeen before advancing the search.
+        float reach = noticed ? enemy.Kind.AttackRange : MathF.Min(enemy.Kind.AttackRange, SearchArrivalRadius);
+        PursuitOrder order = new(move, reach)
+        {
+            MayStrike = mayStrike,
+            TakesTurn = melee,
+            Aside = walking.RetreatAside,
+            Search = enemy.Role == EnemyRole.Resident ? search : null,
+        };
+        float pace = enemy.Pace;
+        float stride = MathF.Max(1e-3f, enemy.Kind.Speed * MathF.Max(pace, 0.01f) * seconds);
+        Gait gait = new(stride, seconds, grids, queryVisitedCells, walkStep);
+        Quarry? quarry = player.Alive ? new Quarry(player.Entity, playerFeet, playerRadius, noticed, sees, distance) : null;
+
+        PursuitStep next = pursuit!.Step(EnemyCrowd.Of(enemy), ref enemy.Pursuit, quarry, order, gait);
+        enemy.Route = next.Walk.Route;
+        enemy.WalkKind = next.Walk.Kind;
+        enemy.MeleeTurn = next.Turn?.Kind;
+        enemy.Waypoint = next.State == PursuitState.Idle ? null : next.Walk.Waypoint ?? next.Walk.Feet;
+        if (next.State == PursuitState.Lost) enemy.Aware = false;
+
+        if (next.StrikeDue)
+        {
+            Vector3 toEye = player.Eye - enemy.Eye;
+            Vector3 aim = toEye.LengthSquared() > 1e-6f ? Vector3.Normalize(toEye) : Facing.Forward(enemy.Yaw);
+            enemy.User.Begin(action, aim, enemy.ActionTime);
+            acting = true;
+        }
+
+        if (!enemy.Stats.Effects.Stunned)
+        {
+            if (noticed && sees && (acting || next.State is PursuitState.Strike or PursuitState.Retreat or PursuitState.Wait or PursuitState.Idle))
+                FaceToward(enemy, Facing.Yaw(playerFeet - enemy.Feet, enemy.Yaw), seconds);
+            else if (next.State != PursuitState.Idle)
+                FaceToward(enemy, next.Walk.Yaw, seconds);
+        }
+
+        StepBody(enemy, acting ? Stay(enemy) : next.Walk, seconds, pace);
+    }
+
+    // A range wanderer strolls calmly between random points inside its authored area, using Wayfinder + KeepApart so targets never stack.
+    private void MoveWanderer(Enemy enemy, float seconds)
+    {
+        float pace = enemy.Pace;
+        WalkStep walk = Stay(enemy);
+        if (rangeArea is { } area && !enemy.Stats.Effects.Stunned && enemy.HurtFor <= 0f)
+        {
+            if (enemy.PauseLeft > 0f)
+            {
+                enemy.PauseLeft = MathF.Max(0f, enemy.PauseLeft - seconds);
+                if (enemy.PauseLeft <= 0f) enemy.WanderGoal = PickWanderPoint(area);
+            }
+            else
+            {
+                enemy.WanderGoal ??= PickWanderPoint(area);
+                if (PlanarDistance(enemy.WanderGoal.Value, enemy.Feet) < WaypointReached)
                 {
+                    enemy.WanderGoal = null;
                     enemy.Waypoint = null;
                     enemy.PauseLeft = float.Lerp(area.PauseMin, area.PauseMax, (float)random.NextDouble());
                 }
-                else
+                else if (ways is not null)
                 {
-                    wish = Vector3.Normalize(to) * area.MoveScale;
-                    Face(enemy, enemy.Waypoint.Value, seconds);
+                    float moveScale = pace * area.MoveScale;
+                    float stride = MathF.Max(1e-3f, enemy.Kind.Speed * MathF.Max(moveScale, 0.01f) * seconds);
+                    walk = ways.Step(EnemyCrowd.Of(enemy), new WalkRequest(enemy.WanderGoal.Value, stride, seconds, grids, queryVisitedCells, walkStep) { ToSpot = true });
+                    enemy.Route = walk.Route;
+                    enemy.WalkKind = walk.Kind;
+                    enemy.Waypoint = walk.Waypoint ?? walk.Feet;
+                    if (walk.Kind != WalkKind.Stay) FaceToward(enemy, walk.Yaw, seconds);
                 }
             }
         }
-        foreach (Enemy other in enemies)
-        {
-            if (other == enemy || !other.Alive) continue;
-            Vector3 apart = Planar(enemy.Feet - other.Feet);
-            float gap = apart.Length();
-            if (gap > 1e-3f && gap < catalog.Chase.Separation) wish += apart / gap * (1 - gap / catalog.Chase.Separation);
-        }
-        float pace = (float)enemy.Stats.Pace;
+        StepBody(enemy, walk, seconds, pace * (rangeArea?.MoveScale ?? 1f));
+    }
+
+    // Advances the enemy's physical capsule with ProposeCharacterStep toward WalkStep.Feet, preserving Pace slow and knockback.
+    private void StepBody(Enemy enemy, in WalkStep walk, float seconds, float paceScale)
+    {
         Vector2 movement = Vector2.Zero;
         float heading = enemy.Yaw;
-        if (wish.LengthSquared() > 1e-4f)
+        if (walk.Kind == WalkKind.SetDown)
         {
-            heading = MathF.Atan2(wish.X, -wish.Z);
-            movement = new Vector2(0, MathF.Min(1, wish.Length()) * pace);
+            enemy.Centre = walk.Feet + Vector3.UnitY * (enemy.Kind.Look.Size[1] * .5f);
+        }
+        else if (walk.Kind != WalkKind.Stay && paceScale > 0f)
+        {
+            Vector3 way = (walk.Feet - enemy.Feet) with { Y = 0f };
+            float across = way.Length();
+            float maxStep = enemy.Kind.Speed * seconds;
+            if (across > 1e-4f && maxStep > 0f)
+            {
+                heading = Facing.Yaw(way, enemy.Yaw);
+                movement = new Vector2(0f, MathF.Min(paceScale, across / maxStep));
+            }
         }
         CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(session!, enemy.Centre, enemy.Motion, default,
             ReadOnlyMemory<CharacterObstacle>.Empty, ReadOnlyMemory<CharacterMeshInstance>.Empty, bodies[enemy.Kind.Id],
@@ -369,37 +576,41 @@ internal sealed class EnemyDirector : IDisposable
     }
 
     private Vector3 PickWanderPoint(WanderArea area) => new(
-        float.Lerp(area.Min.X, area.Max.X, (float)random.NextDouble()), 0,
+        float.Lerp(area.Min.X, area.Max.X, (float)random.NextDouble()), 0f,
         float.Lerp(area.Min.Y, area.Max.Y, (float)random.NextDouble()));
 
-    // The direction to the next waypoint toward the target, re-planned on the tuning's interval or when it is reached.
-    private Vector3 Route(Enemy enemy, Vector3 target, float seconds)
+    private static void FaceToward(Enemy enemy, float targetYaw, float seconds)
     {
-        enemy.RepathIn -= seconds;
-        if (enemy.Waypoint is not { } waypoint || enemy.RepathIn <= 0 || Vector3.Distance(Planar(waypoint), Planar(enemy.Feet)) < WaypointReached)
-        {
-            NavigationStepResult step = navigation!.Step(enemy.Feet, target with { Y = enemy.Feet.Y }, 3f);
-            enemy.Route = step.Outcome;
-            // No route (the target stands where the enemy's floor does not reach): head for the nearest floor that does, or keep
-            // the last waypoint rather than walking straight at a wall.
-            enemy.Waypoint = step.Outcome == NavigationPathOutcome.Reached ? step.NextWaypoint : step.NearestPresent ? step.Nearest : enemy.Waypoint ?? enemy.Feet;
-            enemy.RepathIn = catalog.Chase.RepathSeconds;
-            waypoint = enemy.Waypoint.Value;
-        }
-        Vector3 to = Planar(waypoint - enemy.Feet);
-        return to.LengthSquared() < 1e-6f ? Vector3.Zero : Vector3.Normalize(to);
+        float turn = MathF.IEEERemainder(targetYaw - enemy.Yaw, MathF.Tau);
+        enemy.Yaw += Math.Clamp(turn, -FaceTurn * seconds, FaceTurn * seconds);
+    }
+
+    private static WalkStep Stay(Enemy enemy) => new(WalkKind.Stay, enemy.Feet, enemy.Yaw, NavigationPathOutcome.Reached, null);
+
+    private static float PlanarDistance(Vector3 a, Vector3 b) => Vector2.Distance(new(a.X, a.Z), new(b.X, b.Z));
+
+    private void Forget(ulong entity)
+    {
+        if (pursuit is not null) pursuit.Forget(entity);
+        else ways?.Forget(entity);
+    }
+
+    private void ForgetAll()
+    {
+        for (int i = 0; i < enemies.Count; i++) Forget(enemies[i].Entity);
     }
 
     private void Clear()
     {
+        ForgetAll();
         enemies.Clear();
         fallen.Clear();
         corpses.Clear();
+        crowd.SetPlayer(null);
+        playerTarget[0] = null!;
         view.Clear();
         resolution?.Clear();
     }
-
-    private static Vector3 Planar(Vector3 v) => v with { Y = 0 };
 }
 
 /// <summary>An open wandering area for passive shooting-gallery targets: bounds in XZ, pause range, speed share and spawn spots.</summary>

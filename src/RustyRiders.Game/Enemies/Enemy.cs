@@ -1,8 +1,10 @@
 using System.Numerics;
 using Rusty.Engine;
+using Rusty.Engine.Mechanics;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Mechanics;
+using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Enemies;
 
@@ -11,39 +13,70 @@ internal enum EnemyRole { Resident, Chaser, Wanderer }
 
 /// <summary>
 /// One enemy's live state: its kind, stats and action timing, its body (a capsule stepped by the Engine character
-/// controller), the way it faces, whether it knows where the player is, and the next waypoint of its route.
+/// controller), the way it faces, whether it knows where the player is, and its RustyWorlds walking/pursuit state.
 /// </summary>
-internal sealed class Enemy(ulong entity, EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, EnemyRole role) : IActionActor, INamed
+internal sealed class Enemy : IActionActor, INamed
 {
-    private readonly Vector3 half = new(kind.Look.Size[0] / 2, kind.Look.Size[1] / 2, kind.Look.Size[2] / 2);
+    private readonly Vector3 half;
+    private readonly Track health;
+    private readonly Stat pace;
+    private readonly Stat actionTime;
 
-    internal EnemyKind Kind { get; } = kind;
-    internal EnemyRole Role { get; } = role;
+    /// <summary>Pursuit memory owned by this enemy and advanced in place by <see cref="Pursuit.Step"/>.</summary>
+    internal PursuitMemory Pursuit;
+
+    internal Enemy(ulong entity, EnemyKind kind, MechanicsDefinition mechanics, Vector3 feet, EnemyRole role, BodySize body)
+    {
+        Entity = entity;
+        Kind = kind;
+        Role = role;
+        Body = body;
+        half = new Vector3(kind.Look.Size[0] / 2f, kind.Look.Size[1] / 2f, kind.Look.Size[2] / 2f);
+        Centre = feet + Vector3.UnitY * half.Y;
+        Aware = role == EnemyRole.Chaser;
+        Stats = new ActorStats(mechanics, kind.Stats, null);
+        health = Stats.Track(ActorStats.HealthTrack);
+        pace = Stats.Stat(ActorStats.PaceStat);
+        actionTime = Stats.Stat(ActorStats.ActionTimeStat);
+    }
+
+    internal EnemyKind Kind { get; }
+    internal EnemyRole Role { get; }
+    internal BodySize Body { get; }
     internal ActionUser User { get; } = new();
     /// <summary>The capsule's centre, as the character controller moves it.</summary>
-    internal Vector3 Centre { get; set; } = feet + Vector3.UnitY * (kind.Look.Size[1] / 2);
+    internal Vector3 Centre { get; set; }
     internal CharacterMotion Motion { get; set; }
     internal ulong Sequence { get; set; }
     /// <summary>The way it faces, as a walker yaw (0 faces -Z, positive turns right).</summary>
     internal float Yaw { get; set; }
-    internal bool Aware { get; set; } = role == EnemyRole.Chaser;
+    internal bool Aware { get; set; }
+    /// <summary>The last step target from <see cref="Wayfinder"/>, for inspection.</summary>
     internal Vector3? Waypoint { get; set; }
-    internal float RepathIn { get; set; }
+    /// <summary>A range wanderer's current destination inside its wander area.</summary>
+    internal Vector3? WanderGoal { get; set; }
     internal float PauseLeft { get; set; }
     /// <summary>How its last route query ended, for inspection.</summary>
     internal NavigationPathOutcome Route { get; set; }
+    /// <summary>The kind of step <see cref="Wayfinder"/> last gave, for inspection.</summary>
+    internal WalkKind WalkKind { get; set; }
+    /// <summary>The melee turn last assigned by <see cref="MeleeCircle"/>, if any.</summary>
+    internal MeleeTurnKind? MeleeTurn { get; set; }
     internal int LastHealth { get; set; } = int.MaxValue;
     /// <summary>World seconds left of the flinch after it was hurt (its hit clip plays meanwhile).</summary>
     internal float HurtFor { get; set; }
     internal Vector3 Feet => Centre - Vector3.UnitY * half.Y;
+    internal int Health => health.ValueInt;
+    internal float Pace => (float)pace.Value;
+    internal float ActionTime => (float)actionTime.Value;
 
     public string Name => Kind.Name;
-    public ActorStats Stats { get; } = new(mechanics, kind.Stats, null);
-    public ulong Entity { get; } = entity;
+    public ActorStats Stats { get; }
+    public ulong Entity { get; }
     public Vector3 Position => Centre;
     public Vector3 Eye => Feet + Vector3.UnitY * (half.Y * 1.7f);
     public SpatialEntityCollider Hitbox => new(Entity, Centre - half, Centre + half, CombatGroups.Target, uint.MaxValue, true, false, false);
-    public bool Alive => Stats.Track(ActorStats.HealthTrack).ValueInt > 0;
+    public bool Alive => health.ValueInt > 0;
     public IEnumerable<ActiveContribution> Contributions => Stats.Effects.HitContributions;
     public IEnumerable<string> HitEffects => [];
     internal Transform Transform => new(Centre, Quaternion.CreateFromAxisAngle(Vector3.UnitY, -Yaw), half * 2);

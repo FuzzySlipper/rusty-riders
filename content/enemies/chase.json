@@ -11,5 +11,17 @@
   "spawnSpread": 2.5,
   "repathSeconds": 0.3,
   "separation": 1.2,
-  "warningSeconds": 5
+  "warningSeconds": 5,
+  "walking": {
+    "meleeSlots": 4,
+    "bodyGap": 0.15,
+    "meleeGap": 0.1,
+    "meleeWaitMargin": 0.5,
+    "meleeApproach": 2.0,
+    "meleeKeepPace": 0.75,
+    "meleePatienceSeconds": 4.0,
+    "searchDistance": 6.0,
+    "searchStride": 2.0,
+    "retreatAside": 2.0
+  }
 }
