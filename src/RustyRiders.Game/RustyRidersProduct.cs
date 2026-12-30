@@ -3,6 +3,7 @@ using Rusty.Engine;
 using Rusty.Engine.Debugging;
 using Rusty.Engine.Input;
 using RustyRiders.Game.Developer;
+using RustyRiders.Game.Held;
 using RustyRiders.Game.Input;
 using RustyRiders.Game.Levels;
 using RustyRiders.Game.Player;
@@ -53,7 +54,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         this.engine = engine;
         scenes = new Scenes(engine, jobs, LevelRules.Load(engine));
         WalkerTuning walking = WalkerTuning.Load(engine);
-        walker = new Walker(engine, walking, HeadBobFile.Load(engine), scenes.Current);
+        walker = new Walker(engine, walking, BodyMotionDefinition.Load(engine), scenes.Current);
         play = new Play(engine, walker);
         run = new Expedition(engine, scenes, play, walker);
         timeTuning = TimeTuning.Load(engine);
@@ -157,7 +158,6 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             SyncControlFocus();
             SyncPlayTimeMode();
             engine.GameplayTime.SetRate(playTime.Rate);
-            walker.Present(update.Facts.HostElapsedSeconds, worldHeld: true);
             play.Combat.Present(update.Facts.HostElapsedSeconds);
             Publish(worldHeld: true);
             return ProductUpdateResult.None;
@@ -261,7 +261,6 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate);
         bool worldHeld = !playTime.Goes && stepped == 0;
-        walker.Present(update.Facts.HostElapsedSeconds, worldHeld);
         play.Combat.Present(update.Facts.HostElapsedSeconds);
         Publish(worldHeld);
         return ProductUpdateResult.None;
@@ -350,10 +349,12 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         playTime.Takes("movement", () => moveMagnitude > 0f, canAct: true);
         playTime.Takes("stance", () => walker.OnFoot.AboutTo, canAct: true);
         playTime.Takes("airborne", () => walker.Airborne || walker.JumpPending, canAct: true);
+        playTime.Takes(RidersActions.ChangingHandsTakes, () => play.Combat.ChangingHands, canAct: true);
         playTime.Takes(RidersActions.CombatTakes, () => play.Combat.WantsActionTime);
         playTime.Takes("guard", () => play.Combat.GuardWantsTime);
         playTime.Takes(RidersActions.UsingTakes, () => play.Using);
         playTime.Changes("movement-pace", MovementPace);
+        playTime.Changes("impact catch", () => walker.BodyMotion.HitstopRate);
     }
 
     /// <summary>

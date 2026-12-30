@@ -51,7 +51,6 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     private Action<ActionDefinition, string>? onPlayerPropHit;
     private Action<ActionDefinition>? onPlayerFired;
     private Action<ActionDefinition>? onPlayerMissed;
-    private Action<string?>? onPlayerReload;
     private Func<string, bool>? spendPlayerRounds;
     private Func<string, int>? getPlayerRounds;
     private string? pendingPlayerWeaponId;
@@ -103,7 +102,6 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
         Action<ActionDefinition, string>? propHit,
         Action<ActionDefinition>? fired,
         Action<ActionDefinition>? missed,
-        Action<string?>? reload,
         Func<string, bool>? spendRounds,
         Func<string, int>? getRounds)
     {
@@ -114,7 +112,6 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
         onPlayerPropHit = propHit;
         onPlayerFired = fired;
         onPlayerMissed = missed;
-        onPlayerReload = reload;
         spendPlayerRounds = spendRounds;
         getPlayerRounds = getRounds;
     }

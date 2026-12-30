@@ -210,9 +210,10 @@ public sealed class TimeAndControlsTests
             RidersHost.Driver driver = new(engine, product);
             driver.EnterPlayAndSettle();
 
-            // Select Rift Blade (slot 2) and start a swing while moving forward.
+            // Select Rift Blade (slot 2), let HeldHands finish raising, and start a swing while moving forward.
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit2), RidersHost.KeyUp(KeyboardControl.Digit2)]);
             Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            WaitForSwap(driver, product);
 
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyW), RidersHost.PointerDown(PointerButton.Primary)]);
             driver.Tick(input: RidersHost.PointerUp(PointerButton.Primary));
@@ -270,9 +271,10 @@ public sealed class TimeAndControlsTests
             RidersHost.Driver driver = new(engine, product);
             driver.EnterPlayAndSettle();
 
-            // Select Rift Blade (blade-slash: 0.45 s = 27 steps total).
+            // Select Rift Blade (blade-slash: 0.45 s = 27 steps total) and finish weapon swap.
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit2), RidersHost.KeyUp(KeyboardControl.Digit2)]);
             Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            WaitForSwap(driver, product);
 
             // Start first swing.
             driver.Tick(input: RidersHost.PointerDown(PointerButton.Primary));
@@ -318,6 +320,7 @@ public sealed class TimeAndControlsTests
                 .First(entry => entry.item.Id == "maul").index;
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit1 + (uint)maulSlot), RidersHost.KeyUp(KeyboardControl.Digit1 + (uint)maulSlot)]);
             Assert.Equal("maul", product.Play.Combat.Held.Item.Id);
+            WaitForSwap(driver, product);
 
             ulong beforeMaul = product.Play.Combat.ActionCount;
             driver.Tick(input: RidersHost.PointerDown(PointerButton.Primary));
@@ -380,19 +383,24 @@ public sealed class TimeAndControlsTests
             Assert.True(product.WorldSeconds > beforeWait + 0.4);
             Assert.Equal(0d, driver.GameplayRate);
 
-            // Gamepad NextWeapon (Button15) and WheelUp cycle weapons cleanly without advancing world time.
+            // Gamepad NextWeapon (Button15) and WheelUp cycle weapons smoothly via HeldHands ("changing hands") and re-hold on completion.
             double beforeCycle = product.WorldSeconds;
             driver.Tick(input: RidersHost.ControllerButtonDown(ControllerButton.Button15));
             driver.Tick(input: RidersHost.ControllerButtonUp(ControllerButton.Button15));
             Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            Assert.True(product.Play.Combat.ChangingHands);
+            Assert.Equal(RidersActions.ChangingHandsTakes, product.PlayTime.TakenBy);
+            Assert.Equal(1d, driver.GameplayRate);
             driver.Tick(input: RidersHost.Wheel(WheelDirection.Up));
             Assert.Equal("laser-flintlock", product.Play.Combat.Held.Item.Id);
-            Assert.Equal(beforeCycle, product.WorldSeconds);
+            WaitForSwap(driver, product);
+            Assert.True(product.WorldSeconds > beforeCycle);
             Assert.Equal(0d, driver.GameplayRate);
 
-            // Existing riders.inventory.v1 intents still work untouched.
+            // Existing riders.inventory.v1 intents still work and finish raising through HeldHands.
             driver.Tick(input: RidersHost.InventoryIntent("hold", 1));
             Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            WaitForSwap(driver, product);
 
             // Gamepad UseConsumable (Button4) consumes the starting medkit through Actions and advances world time.
             Assert.NotNull(product.Play.Inventory.Ready);
@@ -433,6 +441,7 @@ public sealed class TimeAndControlsTests
 
             // Select Rift Blade and buffer an attack during recovery, then Pause().
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit2), RidersHost.KeyUp(KeyboardControl.Digit2)]);
+            WaitForSwap(driver, product);
             driver.Tick(input: RidersHost.PointerDown(PointerButton.Primary));
             driver.Tick(input: RidersHost.PointerUp(PointerButton.Primary));
             for (int i = 0; i < 20; i++) driver.Tick();
@@ -456,6 +465,7 @@ public sealed class TimeAndControlsTests
                 .Select((item, index) => (item, index))
                 .First(entry => entry.item.Id == "ember-wand").index;
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit1 + (uint)wandSlot), RidersHost.KeyUp(KeyboardControl.Digit1 + (uint)wandSlot)]);
+            WaitForSwap(driver, product);
             var charge = product.Play.Vitals.Stats.Track("charge");
             charge.Spend(charge.ValueInt);
 
@@ -585,14 +595,16 @@ public sealed class TimeAndControlsTests
             Assert.Equal(worldFrozenInInventory, product.WorldSeconds);
             Assert.Equal(0d, driver.GameplayRate);
 
-            // Gamepad Inventory button (Button8) closes Inventory cleanly; previously held KeyW does not ghost-walk.
+            // Gamepad Inventory button (Button8) closes Inventory cleanly; previously held KeyW does not ghost-walk
+            // (HeldHands finishes raising the weapon selected in inventory and then re-holds at 0).
+            System.Numerics.Vector3 feetInInventory = product.Walker.Feet;
             driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button8), RidersHost.ControllerButtonUp(ControllerButton.Button8)]);
             Assert.Equal(ActiveScreen.None, product.OpenScreen);
             Assert.Null(product.PlayTime.HeldBy);
             Assert.Equal(ControlFocus.World, product.Walker.Focus);
-            driver.Tick();
+            WaitForSwap(driver, product);
+            Assert.Equal(feetInInventory, product.Walker.Feet);
             Assert.Equal(0d, driver.GameplayRate);
-            Assert.Equal(worldFrozenInInventory, product.WorldSeconds);
             driver.Tick(input: RidersHost.KeyUp(KeyboardControl.KeyW));
 
             // 2. Open Character Sheet via gamepad default (Button12), verify PlayTime.Screen("sheet"), close via Menu (Button9 / Esc).
@@ -647,8 +659,9 @@ public sealed class TimeAndControlsTests
         {
             int initialSeed = host.Call(_ =>
             {
-                // Select Rift Blade, hold W (walking), start a swing, and buffer a follow-up attack during recovery.
+                // Select Rift Blade, finish swap, hold W (walking), start a swing, and buffer a follow-up attack during recovery.
                 driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit2), RidersHost.KeyUp(KeyboardControl.Digit2)]);
+                WaitForSwap(driver, product);
                 driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyW), RidersHost.PointerDown(PointerButton.Primary)]);
                 driver.Tick(input: RidersHost.PointerUp(PointerButton.Primary));
                 for (int i = 0; i < 20; i++) driver.Tick();
@@ -741,9 +754,10 @@ public sealed class TimeAndControlsTests
             product.Play.Pickups.Place(product.Play.Items.Item("medkit")!, 1, product.Walker.Feet);
             Assert.True(product.Play.Pickups.Prompt(product.Walker.Feet).Length > 0);
 
-            // Select Rift Blade (blade-slash: 0.45 s = 27 steps) and start a swing.
+            // Select Rift Blade (blade-slash: 0.45 s = 27 steps), finish swap, and start a swing.
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit2), RidersHost.KeyUp(KeyboardControl.Digit2)]);
             Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            WaitForSwap(driver, product);
             driver.Tick(input: [RidersHost.PointerDown(PointerButton.Primary), RidersHost.PointerUp(PointerButton.Primary)]);
             Assert.True(product.Play.Combat.Busy);
 
@@ -788,5 +802,11 @@ public sealed class TimeAndControlsTests
             Assert.False(product.Play.Using);
             Assert.Equal(0d, driver.GameplayRate);
         });
+    }
+
+    private static void WaitForSwap(RidersHost.Driver driver, RustyRidersProduct product, int maxTicks = 60)
+    {
+        for (int i = 0; i < maxTicks && product.Play.Combat.ChangingHands; i++) driver.Tick();
+        Assert.False(product.Play.Combat.ChangingHands, "Expected weapon swap to finish within allotted ticks.");
     }
 }

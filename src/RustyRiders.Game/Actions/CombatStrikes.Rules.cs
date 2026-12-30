@@ -118,9 +118,7 @@ internal sealed partial class CombatStrikes
         if (deeds.TryGetValue(cast.With.Deed, out ActiveDeed? deed))
             deed.Origin = cast.At.Feet;
 
-        if (definition.Reloads && cast.By == actors.Player)
-            onPlayerReload?.Invoke(deeds.TryGetValue(cast.With.Deed, out ActiveDeed? reloadDeed) ? reloadDeed.WeaponId : null);
-        else if (cast.By == actors.Player && definition.Delivery.Kind != DeliveryKind.Self)
+        if (cast.By == actors.Player && definition.Delivery.Kind == DeliveryKind.Area)
             onPlayerFired?.Invoke(definition);
     }
 

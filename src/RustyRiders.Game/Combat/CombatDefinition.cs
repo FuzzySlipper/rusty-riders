@@ -54,6 +54,7 @@ internal sealed record CombatDefinition(ActionCatalog Actions, ItemCatalog Items
             uses.Add(($"{at}.action", look, actions.Action(weapon.Action)!));
             if (weapon.Reload is { } reload) uses.Add(($"{at}.reload", look, actions.Action(reload)!));
         }
+        held.Holding.ValidateWeapons(items);
         held.Motion.Validate(ItemCatalog.Path, uses);
     }
 }

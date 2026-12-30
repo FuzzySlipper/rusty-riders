@@ -172,7 +172,7 @@ public sealed class LevelRosterTests
 
             // 1. Non-lethal hit through Strikes + HitSteps routes through Harm.Hurt -> flinch + aggro without polling LastHealth.
             product.Walker.Place(playerFeet, RustyRiders.Game.Player.Walker.YawDegreesToward(playerFeet, residentFeet), onFloor: true);
-            product.Play.Combat.Select(1); // rift-blade
+            product.Play.Combat.Equip(1); // rift-blade
             Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
             int healthBefore = resident.Health;
             Assert.NotNull(product.Play.Combat.Use());

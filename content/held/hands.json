@@ -1,0 +1,47 @@
+{
+  "switchWhen": "AfterRecovery",
+  "default": {
+    "lowerSeconds": 0.14,
+    "raiseSeconds": 0.18,
+    "regripSeconds": 0.12
+  },
+  "empty": {
+    "lowerSeconds": 0.08,
+    "raiseSeconds": 0.10,
+    "regripSeconds": 0.0
+  },
+  "weapons": {
+    "rift-blade": {
+      "lowerSeconds": 0.12,
+      "raiseSeconds": 0.16,
+      "regripSeconds": 0.10
+    },
+    "maul": {
+      "lowerSeconds": 0.22,
+      "raiseSeconds": 0.26,
+      "regripSeconds": 0.14
+    },
+    "laser-flintlock": {
+      "lowerSeconds": 0.14,
+      "raiseSeconds": 0.18,
+      "regripSeconds": 0.12
+    },
+    "coach-gun": {
+      "lowerSeconds": 0.20,
+      "raiseSeconds": 0.24,
+      "regripSeconds": 0.14
+    },
+    "ember-wand": {
+      "lowerSeconds": 0.12,
+      "raiseSeconds": 0.16,
+      "regripSeconds": 0.10
+    },
+    "frost-sigil": {
+      "lowerSeconds": 0.12,
+      "raiseSeconds": 0.16,
+      "regripSeconds": 0.10
+    }
+  },
+  "lowerDropMetres": 0.22,
+  "lowerPitchDegrees": -18
+}

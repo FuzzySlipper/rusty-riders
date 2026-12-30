@@ -5,24 +5,28 @@ using RustyRiders.Game.Actions;
 using RustyRiders.Game.Actors;
 using RustyRiders.Game.Content;
 using RustyRiders.Game.Held;
+using RustyRiders.Game.Input;
 using RustyRiders.Game.Items;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
 using RustyWorlds.Actors;
+using RustyWorlds.Holding;
+using ActorHands = RustyWorlds.Actors.Hands;
 
 namespace RustyRiders.Game.Combat;
 
 /// <summary>
-/// The player's fighting: one weapon at a time in the right hand, taken from those the inventory carries, driving its
-/// actions, spells, reloads and optional guard through the scene's shared <see cref="CombatStrikes"/> and authoritative
-/// <see cref="Doing"/>, managing gun magazines and HUD notices, and presenting held weapons (<see cref="HeldView"/>),
-/// flying projectiles, impact bursts and training dummies.
+/// The player's fighting: one weapon at a time in the right hand (leaving <see cref="ActorHands.Left"/> ready for
+/// future off-hand items), backed by <see cref="HeldHands"/> for lower/swap/raise transitions and resumable reload work,
+/// <see cref="CombatStrikes"/> and <see cref="Doing"/> for real combat timing, <see cref="BodyMotion"/> for gait/landing
+/// and resolved blow feedback, and <see cref="HeldView"/> for viewmodel presentation, projectiles and training dummies.
 /// </summary>
 internal sealed class PlayerCombat : IDisposable
 {
     // The two held looks and the arms are the first objects; projectiles and dummies follow.
     private const ulong FirstObjectId = 3_000_000;
     private const float ProjectileRenderSpeedLimit = 500f;
+    private const float Due = 1e-4f;
 
     private readonly IEngineContext engine;
     private readonly CombatDefinition definition;
@@ -33,11 +37,12 @@ internal sealed class PlayerCombat : IDisposable
     private readonly List<(string Action, string Moment, float At)> moments = [];
     private readonly Dictionary<string, int> loaded = [];
     private readonly List<Appearance> appearances = [];
+    private readonly HeldHands hands;
     private readonly HeldView held;
     private readonly Appearance projectile, dummy;
-    private ItemDefinition weapon = null!;
     private LevelRoster? actors;
     private CombatStrikes? combat;
+    private ActiveReload? activeReload;
     private ulong actionCount;
     private ulong bursts;
     private string notice = "";
@@ -52,6 +57,8 @@ internal sealed class PlayerCombat : IDisposable
         this.mechanics = mechanics;
         this.vitals = vitals;
         this.walker = walker;
+        walker.BindBodyMotion(definition.Held.BodyMotion);
+        hands = new HeldHands(itemId => definition.Held.Holding.SpecOf(itemId, definition.Items));
         held = new HeldView(engine, definition.Held, FirstObjectId);
         projectile = Primitive(PrimitiveGeometry.Sphere, [1f, .7f, .35f]);
         dummy = Primitive(PrimitiveGeometry.Cube, definition.Dummy.Color);
@@ -62,18 +69,28 @@ internal sealed class PlayerCombat : IDisposable
     internal IReadOnlyList<TrainingDummy> Dummies => actors?.Dummies ?? [];
     /// <summary>The player's single authoritative <see cref="RustyWorlds.Actors.Doing"/> in the active scene.</summary>
     internal Doing? Doing => actors?.PlayerDoing;
-    /// <summary>Whether any player weapon/spell/reload action is under way or held ready in hand.</summary>
-    internal bool Busy => Doing?.IsActing == true || Doing?.Ready is not null;
-    /// <summary>Whether the player's action needs waiting-world time to advance (active action or pending held-cast release).</summary>
-    internal bool WantsActionTime => Doing?.IsActing == true || (combat is not null && combat.HasPendingPlayerRelease);
+    /// <summary>The player's authoritative <see cref="HeldHands"/> transition and reload-work state.</summary>
+    internal HeldHands Hands => hands;
+    /// <summary>The shared <see cref="BodyMotion"/> driving camera <see cref="RustyWorlds.Moving.ViewOffset"/> and per-hand motion.</summary>
+    internal BodyMotion Motion => walker.BodyMotion;
+    /// <summary>Result of the most recent <see cref="StepHands"/> call.</summary>
+    internal HeldStep LastHandStep { get; private set; }
+    /// <summary>Whether any player weapon/spell action, held-ready cast or reload work is under way (<see cref="Doing.IsActing"/>, <see cref="Doing.Ready"/> or <see cref="HeldHands.IsWorking"/>).</summary>
+    internal bool Busy => Doing?.IsActing == true || Doing?.Ready is not null || hands.IsWorking;
+    /// <summary>Whether the player's combat action or reload needs waiting-world time to advance.</summary>
+    internal bool WantsActionTime => Doing?.IsActing == true || hands.IsWorking || (combat is not null && combat.HasPendingPlayerRelease);
+    /// <summary>Whether either hand is actively lowering, raising or regripping (<see cref="HeldHands.IsChanging"/>).</summary>
+    internal bool ChangingHands => hands.IsChanging;
+    /// <summary>Whether a gun reload is actively running on <see cref="HeldHands.BeginWork"/>.</summary>
+    internal bool Reloading => activeReload is not null || hands.IsWorking;
     /// <summary>Whether the currently equipped weapon opts into <see cref="Guard"/>.</summary>
-    internal bool CanGuard => weapon.Weapon?.Guard is not null;
+    internal bool CanGuard => RequestedWeapon.Weapon?.Guard is not null;
     /// <summary>Whether the equipped weapon's action uses press-and-release (<see cref="ActionDefinition.HoldsReady"/> or <see cref="ActionDefinition.IsChannel"/>).</summary>
     internal bool NeedsAttackRelease =>
-        definition.Actions.Action(weapon.Weapon!.Action) is { } action && (action.HoldsReady || action.IsChannel);
+        definition.Actions.Action(RequestedWeapon.Weapon!.Action) is { } action && (action.HoldsReady || action.IsChannel);
     /// <summary>Whether an active or requested player guard needs waiting-world time to advance.</summary>
     internal bool GuardWantsTime => Doing?.Guard?.WantsTime == true;
-    /// <summary>How many weapon actions have begun since the last reset (for timing and buffering checks).</summary>
+    /// <summary>How many weapon actions or reloads have begun since the last reset (for timing and buffering checks).</summary>
     internal ulong ActionCount => actionCount;
     /// <summary>Total impact particle bursts emitted since creation (diagnostics and tests).</summary>
     internal ulong BurstCount => bursts;
@@ -83,7 +100,7 @@ internal sealed class PlayerCombat : IDisposable
     /// <summary>The scene's roster and shared <see cref="CombatStrikes"/> are where hits now resolve.</summary>
     internal void Enter(LevelRoster levelActors, CombatStrikes levelCombat)
     {
-        combat?.BindPlayerCallbacks(null, null, null, null, null, null, null, null, null, null);
+        combat?.BindPlayerCallbacks(null, null, null, null, null, null, null, null, null);
         actors = levelActors;
         combat = levelCombat;
         combat.BindPlayerCallbacks(
@@ -94,9 +111,13 @@ internal sealed class PlayerCombat : IDisposable
             HandlePropHit,
             HandleFired,
             HandleMissed,
-            HandleReload,
             SpendRound,
             GetLoadedRounds);
+        activeReload = null;
+        LastHandStep = default;
+        hands.Equip(ActorHands.Right, RequestedWeapon.Id);
+        hands.Equip(ActorHands.Left, null);
+        walker.BodyMotion.Cut();
         held.Reset();
         held.Unpublished(); // the old scene's disposal published a snapshot without the arms
         SyncWeaponGuard();
@@ -105,17 +126,22 @@ internal sealed class PlayerCombat : IDisposable
     /// <summary>Detaches the current scene's roster and combat coordinator before disposal (run reset or shutdown).</summary>
     internal void Detach()
     {
-        combat?.BindPlayerCallbacks(null, null, null, null, null, null, null, null, null, null);
+        combat?.BindPlayerCallbacks(null, null, null, null, null, null, null, null, null);
         combat = null;
         actors = null;
+        activeReload = null;
     }
 
-    /// <summary>The kit as it starts: its weapon in hand and every magazine full.</summary>
+    /// <summary>The kit as it starts: its weapon immediately ready in the right hand and every magazine full.</summary>
     internal void Reset()
     {
         combat?.ResetPlayerState();
+        activeReload = null;
+        LastHandStep = default;
+        hands.Equip(ActorHands.Right, definition.Kit.Hand);
+        hands.Equip(ActorHands.Left, null);
+        walker.BodyMotion.Cut();
         held.Reset();
-        weapon = definition.Items.Item(definition.Kit.Hand)!;
         loaded.Clear();
         moments.Clear();
         actionCount = 0;
@@ -133,24 +159,47 @@ internal sealed class PlayerCombat : IDisposable
         loaded.Clear();
     }
 
-    /// <summary>Whether the weapon in hand takes both hands: the off hand holds it too (otherwise it holds nothing).</summary>
-    internal bool TwoHanded => weapon.Weapon!.TwoHanded;
+    /// <summary>Whether the currently shown weapon takes both hands: the off hand holds its off grip too.</summary>
+    internal bool TwoHanded => ShownWeapon.Weapon!.TwoHanded;
 
-    /// <summary>Takes carried weapon <paramref name="index"/> in hand, putting away the one held.</summary>
+    /// <summary>Requests carried weapon <paramref name="index"/> in the right hand via <see cref="HeldHands.Select"/>, lowering the old weapon cleanly and interrupting any active reload.</summary>
     internal void Select(int index)
     {
-        if (index < 0 || index >= inventory.Weapons.Count || Busy) return;
-        weapon = inventory.Weapons[index];
+        if (index < 0 || index >= inventory.Weapons.Count) return;
+        ItemDefinition next = inventory.Weapons[index];
+        if (hands.Select(ActorHands.Right, next.Id))
+        {
+            activeReload = null;
+            if (Doing?.Ready is not null) CancelHeld();
+            ReleaseGuard();
+            SyncWeaponGuard();
+        }
+    }
+
+    /// <summary>Immediately puts carried weapon <paramref name="index"/> ready in the right hand with no swap transition (spawn or setup helpers).</summary>
+    internal void Equip(int index)
+    {
+        if (index < 0 || index >= inventory.Weapons.Count) return;
+        activeReload = null;
+        CancelHeld();
+        hands.Equip(ActorHands.Right, inventory.Weapons[index].Id);
         SyncWeaponGuard();
     }
 
-    /// <summary>Whether <paramref name="item"/> is the weapon in hand.</summary>
-    internal bool Holds(ItemDefinition item) => weapon == item;
+    /// <summary>Whether <paramref name="item"/> is the weapon requested in the right hand.</summary>
+    internal bool Holds(ItemDefinition item) => RequestedWeapon == item;
 
-    /// <summary>The weapon in hand and, for a gun, its rounds loaded and magazine size.</summary>
-    internal (ItemDefinition Item, int Loaded, int Size) Held => (weapon, Loaded(weapon), weapon.Weapon!.Magazine?.Size ?? 0);
+    /// <summary>The weapon requested in the right hand and, for a gun, its rounds loaded and magazine size.</summary>
+    internal (ItemDefinition Item, int Loaded, int Size) Held
+    {
+        get
+        {
+            ItemDefinition active = RequestedWeapon;
+            return (active, Loaded(active), active.Weapon!.Magazine?.Size ?? 0);
+        }
+    }
 
-    /// <summary>The weapon's action under way: its phase label and how far through it is (0 to 1), or none.</summary>
+    /// <summary>The weapon's action or reload under way: its phase label and how far through it is (0 to 1), or none.</summary>
     internal (string Label, float Progress)? Acting
     {
         get
@@ -164,14 +213,17 @@ internal sealed class PlayerCombat : IDisposable
         }
     }
 
-    /// <summary>Checks whether the weapon in hand can start its action right now, without spending costs or starting it.</summary>
+    /// <summary>Checks whether the weapon in hand can start its action right now via <see cref="HeldHands.CanAct"/>, without spending costs or starting it.</summary>
     internal (ActionRefusal Kind, string? AuthoredNotice) CheckUse()
     {
-        ActionDefinition action = definition.Actions.Action(weapon.Weapon!.Action)!;
+        ItemDefinition active = RequestedWeapon;
+        ActionDefinition action = definition.Actions.Action(active.Weapon!.Action)!;
         if (combat is null || actors is null || actors.Disposed) return (ActionRefusal.Busy, null);
+        if (hands.IsWorking || !hands.CanAct(ActorHands.Right, Doing, NeedsHandsFor(active)))
+            return (ActionRefusal.Busy, null);
         ActionRefusal readiness = combat.Readiness(actors.Player, action);
         if (readiness != ActionRefusal.None) return (readiness, null);
-        if (action.Cost.Rounds > Loaded(weapon))
+        if (action.Cost.Rounds > Loaded(active))
             return CheckReload().Kind == ActionRefusal.None ? (ActionRefusal.None, null) : (ActionRefusal.Cost, definition.Text.Empty);
         foreach ((string track, int amount) in action.Cost.Tracks)
             if (vitals.Stats.Track(track).ValueInt < amount)
@@ -179,12 +231,15 @@ internal sealed class PlayerCombat : IDisposable
         return (ActionRefusal.None, null);
     }
 
-    /// <summary>Checks whether the weapon in hand can reload right now, without starting it.</summary>
+    /// <summary>Checks whether the weapon in hand can reload right now via <see cref="HeldHands.CanAct"/>, without starting it.</summary>
     internal (ActionRefusal Kind, string? AuthoredNotice) CheckReload()
     {
-        if (Busy || combat is null || actors is null || actors.Disposed) return (ActionRefusal.Busy, null);
-        if (weapon.Weapon is not { Reload: not null, Magazine: { } magazine }) return (ActionRefusal.Cost, null);
-        if (Loaded(weapon) >= magazine.Size) return (ActionRefusal.Cost, null);
+        ItemDefinition active = RequestedWeapon;
+        if (combat is null || actors is null || actors.Disposed) return (ActionRefusal.Busy, null);
+        if (hands.IsWorking || !hands.CanAct(ActorHands.Right, Doing, ActorHands.Both))
+            return (ActionRefusal.Busy, null);
+        if (active.Weapon is not { Reload: not null, Magazine: { } magazine }) return (ActionRefusal.Cost, null);
+        if (Loaded(active) >= magazine.Size) return (ActionRefusal.Cost, null);
         if (vitals.Stats.Track(magazine.Track).ValueInt <= 0)
             return (ActionRefusal.Cost, Template.Fill(definition.Text.Short, ("track", mechanics.Tracks.First(t => t.Id == magazine.Track).Name)));
         return (ActionRefusal.None, null);
@@ -194,14 +249,16 @@ internal sealed class PlayerCombat : IDisposable
     internal float? Use(bool? holds = null)
     {
         if (combat is null || actors is null || actors.Disposed) return null;
-        ActionDefinition action = definition.Actions.Action(weapon.Weapon!.Action)!;
+        ItemDefinition active = RequestedWeapon;
+        ActionDefinition action = definition.Actions.Action(active.Weapon!.Action)!;
+        if (hands.IsWorking || !hands.CanAct(ActorHands.Right, Doing, NeedsHandsFor(active))) return null;
         if (combat.Readiness(actors.Player, action) != ActionRefusal.None) return null;
-        if (action.Cost.Rounds > Loaded(weapon))
+        if (action.Cost.Rounds > Loaded(active))
             return Reload() ?? Notice(definition.Text.Empty);
         foreach ((string track, int amount) in action.Cost.Tracks)
             if (vitals.Stats.Track(track).ValueInt < amount)
                 return Notice(Template.Fill(definition.Text.Short, ("track", mechanics.Tracks.First(t => t.Id == track).Name)));
-        return Begin(action, holds ?? action.HoldsReady);
+        return Begin(active, action, holds ?? action.HoldsReady);
     }
 
     /// <summary>Releases a held-ready cast or ends an active channelled cast early through <see cref="Strikes.LetsGo"/>.</summary>
@@ -210,19 +267,27 @@ internal sealed class PlayerCombat : IDisposable
     /// <summary>Puts away any readied/readying cast or ends a channel cleanly when gameplay keys are lost.</summary>
     internal bool CancelHeld() => combat is not null && combat.CancelPlayerHeld();
 
-    /// <summary>Reloads the gun in hand from its ammunition. Returns the world seconds it costs, or null when there is nothing to do.</summary>
+    /// <summary>Reloads the gun in hand on <see cref="HeldHands.BeginWork"/>. Returns the world seconds it costs, or null when there is nothing to do.</summary>
     internal float? Reload()
     {
         if (combat is null || actors is null || actors.Disposed) return null;
-        if (weapon.Weapon is not { Reload: { } reload, Magazine: { } magazine } || Busy) return null;
-        if (Loaded(weapon) >= magazine.Size || vitals.Stats.Track(magazine.Track).ValueInt <= 0) return null;
-        return Begin(definition.Actions.Action(reload)!, holds: false);
+        ItemDefinition active = RequestedWeapon;
+        if (hands.IsWorking || !hands.CanAct(ActorHands.Right, Doing, ActorHands.Both)) return null;
+        if (active.Weapon is not { Reload: { } reloadId, Magazine: { } magazine }) return null;
+        if (Loaded(active) >= magazine.Size || vitals.Stats.Track(magazine.Track).ValueInt <= 0) return null;
+
+        ActionDefinition reloadAction = definition.Actions.Action(reloadId)!;
+        float scale = MathF.Max(0.25f, (float)vitals.Stats.Stat(ActorStats.ActionTimeStat).Value);
+        actionCount++;
+        activeReload = new ActiveReload(active.Id, reloadAction, scale, actionCount);
+        hands.BeginWork(ActorHands.Right, needsHands: ActorHands.Both, regripSeconds: 0f);
+        return reloadAction.Duration * scale;
     }
 
     /// <summary>Raises the player's guard on <see cref="Doing.Guard"/> when the equipped weapon opts in.</summary>
     internal bool PressGuard()
     {
-        if (!CanGuard || Doing?.Guard is not { } guard) return false;
+        if (!CanGuard || Busy || ChangingHands || Doing?.Guard is not { } guard) return false;
         guard.Press();
         return true;
     }
@@ -230,7 +295,7 @@ internal sealed class PlayerCombat : IDisposable
     /// <summary>Releases the player's guard on <see cref="Doing.Guard"/>.</summary>
     internal void ReleaseGuard() => Doing?.Guard?.Release();
 
-    private void SyncWeaponGuard() => actors?.ConfigurePlayerGuard(weapon.Weapon?.Guard);
+    private void SyncWeaponGuard() => actors?.ConfigurePlayerGuard(ShownWeapon.Weapon?.Guard);
 
     /// <summary>A training dummy standing at <paramref name="feet"/> in the active <see cref="LevelRoster"/> (developer setups).</summary>
     internal TrainingDummy AddDummy(Vector3 feet)
@@ -246,8 +311,49 @@ internal sealed class PlayerCombat : IDisposable
     /// <summary>Notifies <see cref="Pressure"/> when the player turns while waiting-world time stands still.</summary>
     internal void LooksAbout() => combat?.LooksAbout();
 
+    /// <summary>
+    /// Steps <see cref="HeldHands"/> BEFORE <see cref="CombatStrikes.Step"/> on each admitted world step, advancing any
+    /// active reload strictly by <see cref="HandStep.WorkAvailable"/> and cancelling cleanly on interruption.
+    /// </summary>
+    internal HeldStep StepHands(float seconds)
+    {
+        if (seconds <= 0f) return default;
+        string? shownBefore = hands.ShownOf(ActorHands.Right);
+        HeldStep step = hands.Step(seconds, Doing);
+        LastHandStep = step;
+        if (!string.Equals(shownBefore, hands.ShownOf(ActorHands.Right), StringComparison.Ordinal))
+            SyncWeaponGuard();
+
+        if (step.Right.Interrupted)
+        {
+            activeReload = null;
+            return step;
+        }
+
+        if (activeReload is { } reload)
+        {
+            if (!hands.IsWorking || !string.Equals(hands.ShownOf(ActorHands.Right), reload.WeaponId, StringComparison.Ordinal))
+            {
+                activeReload = null;
+            }
+            else if (step.Right.WorkAvailable > 0f)
+            {
+                AdvanceReload(reload, step.Right.WorkAvailable);
+            }
+        }
+
+        return step;
+    }
+
     /// <summary>Advances clip-led arm timing on admitted world seconds.</summary>
     internal void StepHeld(float seconds) => held.Step(seconds);
+
+    /// <summary>Builds <see cref="ActionCalm"/> for <see cref="BodyMotion"/> from live <see cref="HeldHands"/> and <see cref="Doing"/> state.</summary>
+    internal ActionCalm CurrentCalm(bool usingThing, bool crouched)
+    {
+        float aiming = walker.Input.Controls.Held(RidersControls.FineAim) ? 1f : 0f;
+        return ActionCalm.From(hands, Doing, aiming: aiming, usingThing: usingThing, crouched: crouched);
+    }
 
     /// <summary>Reads and consumes any knockback/blow push owed to the player this step from <see cref="Doing.Goes"/>.</summary>
     internal Vector3 TakePush() => Doing?.Goes() ?? Vector3.Zero;
@@ -261,19 +367,39 @@ internal sealed class PlayerCombat : IDisposable
     }
 
     /// <summary>Counts down the hit notice in host seconds (it is presentation, not world state).</summary>
-    internal void Present(double hostSeconds)
+    internal void Present(double hostSeconds) => noticeLeft = Math.Max(0, noticeLeft - hostSeconds);
+
+    /// <summary>Developer preview command (<c>riders.dev.held.feel</c>): plays weapon-led feedback and triggers the matching <see cref="BodyMotion"/> blow cue.</summary>
+    internal void TriggerDeveloperFeel(int hand, FeedbackKind kind)
     {
-        noticeLeft = Math.Max(0, noticeLeft - hostSeconds);
-        Vector3 velocity = walker.Motion.ControlledVelocity;
-        held.Present(hostSeconds, walker.Feet, new Vector2(velocity.X, velocity.Z).Length(), !walker.Airborne && !walker.Flying, walker.Speeds);
+        held.Feel(hand, kind);
+        BlowOutcome outcome = kind switch
+        {
+            FeedbackKind.Struck => BlowOutcome.HitFlesh,
+            FeedbackKind.Blocked => BlowOutcome.HitSolid,
+            _ => BlowOutcome.Fired,
+        };
+        ActorHands targetHand = hand == HeldView.OffHand ? ActorHands.Left : ActorHands.Right;
+        Vector3 localDir = outcome == BlowOutcome.Fired ? -Vector3.UnitZ : Vector3.Normalize(new(-1f, -0.15f, -0.2f));
+        walker.BodyMotion.Trigger(new BlowCue(outcome, targetHand, localDir, Weight: 1f));
     }
 
     /// <summary>Held weapons (camera space, viewmodel layer), player projectiles from <see cref="Strikes"/> and dummies as they stand now.</summary>
     internal IEnumerable<AppearanceFact> Facts()
     {
         CombatPresentation p = definition.Presentation;
-        foreach (AppearanceFact fact in held.Facts(weapon.Weapon!.Look, TwoHanded, walker.Flying is false, CurrentView()))
+        foreach (AppearanceFact fact in held.Facts(
+            hands,
+            LookOf,
+            TwoHanded,
+            !walker.Flying,
+            Doing,
+            CurrentView(),
+            walker.BodyMotion.RightHand,
+            walker.BodyMotion.LeftHand))
+        {
             yield return fact;
+        }
         ulong id = FirstObjectId + 4;
         if (combat is not null && actors is { Disposed: false })
         {
@@ -292,9 +418,10 @@ internal sealed class PlayerCombat : IDisposable
     internal (string Hand, string Supplies, string Action, string Notice) Hud()
     {
         CombatMessages text = definition.Text;
-        string hand = weapon.Weapon!.Magazine is { } magazine
-            ? $"{weapon.Name} {Template.Fill(text.Loaded, ("loaded", Loaded(weapon)), ("size", magazine.Size))}"
-            : weapon.Name;
+        ItemDefinition active = RequestedWeapon;
+        string hand = active.Weapon!.Magazine is { } magazine
+            ? $"{active.Name} {Template.Fill(text.Loaded, ("loaded", Loaded(active)), ("size", magazine.Size))}"
+            : active.Name;
         string supplies = string.Join("  ", mechanics.Tracks.Where(t => t.Id != ActorStats.HealthTrack).Select(t =>
             Template.Fill(text.Carried, ("name", t.Name), ("value", vitals.Stats.Track(t.Id).ValueInt))));
         return (hand, supplies, Acting?.Label ?? "", noticeLeft > 0 ? notice : "");
@@ -316,7 +443,10 @@ internal sealed class PlayerCombat : IDisposable
         {
             HeldCatalog fresh = HeldCatalog.Load(engine);
             CombatDefinition.ValidateHeld(fresh, definition.Items, definition.Actions);
-            return definition.Held.Refresh(fresh, changed);
+            string[] problems = definition.Held.Refresh(fresh, changed);
+            if (changed.Contains(BodyMotionDefinition.Path))
+                walker.RefreshBodyMotion(definition.Held.BodyMotion);
+            return problems;
         }
         catch (Exception error) when (error is InvalidOperationException or EngineCallException)
         {
@@ -325,7 +455,7 @@ internal sealed class PlayerCombat : IDisposable
     }
 
     /// <summary>Once the held looks are in the published snapshot, their motion follows the authoritative <see cref="Doing"/> state.</summary>
-    internal void Animate() => held.Animate(CurrentView());
+    internal void Animate() => held.Animate(Doing, CurrentView());
 
     /// <summary>Converted weapon models that could not be opened (they fall back to their boxes).</summary>
     internal IReadOnlyList<string> Problems => held.Problems;
@@ -337,10 +467,31 @@ internal sealed class PlayerCombat : IDisposable
         foreach (Appearance appearance in appearances) appearance.Dispose();
     }
 
-    private DoingView CurrentView() =>
-        combat is not null && actors is { Disposed: false }
+    private ItemDefinition RequestedWeapon =>
+        (hands.RequestedOf(ActorHands.Right) is string id ? definition.Items.Item(id) : null)
+        ?? definition.Items.Item(definition.Kit.Hand)!;
+
+    private ItemDefinition ShownWeapon =>
+        (hands.ShownOf(ActorHands.Right) is string id ? definition.Items.Item(id) : null)
+        ?? RequestedWeapon;
+
+    private string LookOf(string? itemId) =>
+        itemId is not null && definition.Items.Item(itemId)?.Weapon is { } weapon ? weapon.Look : "";
+
+    private static ActorHands NeedsHandsFor(ItemDefinition item) =>
+        item.Weapon!.TwoHanded ? ActorHands.Both : ActorHands.Right;
+
+    private static ActorHands HandFor(ItemDefinition item) =>
+        item.Weapon!.TwoHanded ? ActorHands.Both : ActorHands.Right;
+
+    private DoingView CurrentView()
+    {
+        if (activeReload is { } reload)
+            return reload.ToDoingView();
+        return combat is not null && actors is { Disposed: false }
             ? combat.ViewOf(actors.Player, actors.PlayerDoing, actionCount)
             : DoingView.Idle;
+    }
 
     // A gun comes with a full magazine the first time it is held.
     private int Loaded(ItemDefinition item) =>
@@ -358,17 +509,48 @@ internal sealed class PlayerCombat : IDisposable
         return true;
     }
 
-    private float? Begin(ActionDefinition action, bool holds)
+    private float? Begin(ItemDefinition active, ActionDefinition action, bool holds)
     {
-        if (combat is null || !combat.BeginPlayer(action, walker.Forward, weapon.Id, out _, holds)) return null;
+        if (combat is null || !combat.BeginPlayer(action, walker.Forward, active.Id, out _, holds)) return null;
         actionCount++;
         float scale = MathF.Max(0.25f, (float)vitals.Stats.Stat(ActorStats.ActionTimeStat).Value);
         return action.Duration * scale;
     }
 
-    private void HandleReload(string? weaponId)
+    private void AdvanceReload(ActiveReload reload, float workSeconds)
     {
-        ItemDefinition target = (weaponId is not null ? definition.Items.Item(weaponId) : null) ?? weapon;
+        reload.Elapsed = MathF.Min(reload.TotalDuration, reload.Elapsed + workSeconds);
+        float refillAt = reload.Action.Timing.Windup * reload.Scale;
+
+        if (!reload.LandingCued && refillAt - Due <= reload.Elapsed)
+        {
+            reload.LandingCued = true;
+            Moment(reload.Action.Id, "Landing", refillAt);
+        }
+        foreach (ActionEvent cue in reload.Action.Cues)
+        {
+            float at = cue.Time(reload.Action.Timing, reload.Scale);
+            if (at - Due > reload.CuedTo && at <= reload.Elapsed + Due)
+                Moment(reload.Action.Id, cue.Cue.ToString(), at);
+        }
+        reload.CuedTo = MathF.Max(reload.CuedTo, reload.Elapsed);
+
+        if (!reload.Refilled && reload.Elapsed >= refillAt - Due)
+        {
+            reload.Refilled = true;
+            HandleReload(reload.WeaponId);
+        }
+
+        if (reload.Elapsed >= reload.TotalDuration - Due)
+        {
+            hands.EndWork(ActorHands.Right);
+            activeReload = null;
+        }
+    }
+
+    private void HandleReload(string weaponId)
+    {
+        ItemDefinition target = definition.Items.Item(weaponId) ?? RequestedWeapon;
         if (target.Weapon?.Magazine is not { } magazine) return;
         Rusty.Engine.Mechanics.Track ammunition = vitals.Stats.Track(magazine.Track);
         int rounds = Math.Min(magazine.Size - Loaded(target), ammunition.ValueInt);
@@ -378,9 +560,31 @@ internal sealed class PlayerCombat : IDisposable
 
     private void HandleHit(HitOutcome outcome)
     {
-        if (actors is null || outcome.Attacker != actors.Player) return;
+        if (actors is null) return;
+
+        if (outcome.Target == actors.Player)
+        {
+            Vector3 localDir = IncomingLocalDirection(outcome.Attacker);
+            BlowWeights weights = definition.Held.BodyMotion.BlowWeights;
+            float weight = outcome.Action.Delivery.Heavy ? weights.Heavy : weights.Hurt;
+            if (outcome.TurnedAside)
+                walker.BodyMotion.Trigger(new BlowCue(BlowOutcome.Blocked, HandFor(ShownWeapon), localDir, weight));
+            else if (outcome.Damage > 0)
+                walker.BodyMotion.Trigger(new BlowCue(BlowOutcome.Hurt, ActorHands.None, localDir, weight));
+            return;
+        }
+
+        if (outcome.Attacker != actors.Player) return;
         if (outcome.Action.Delivery.Kind == DeliveryKind.Melee)
-            held.Feel(HeldView.MainHand, FeedbackKind.Struck);
+        {
+            BlowOutcome blow = outcome.TurnedAside ? BlowOutcome.Parried : BlowOutcome.HitFlesh;
+            walker.BodyMotion.Trigger(new BlowCue(
+                blow,
+                HandFor(ShownWeapon),
+                MeleeLocalDirection(outcome.Action),
+                WeightForMelee(outcome.Action),
+                Killing: outcome.Defeated));
+        }
         CombatMessages text = definition.Text;
         Notice(outcome.TurnedAside ? Template.Fill(text.TurnedAside, ("target", outcome.TargetName))
             : outcome.Defeated ? Template.Fill(text.Defeated, ("target", outcome.TargetName))
@@ -390,24 +594,56 @@ internal sealed class PlayerCombat : IDisposable
     private void HandleSwingEnded(ActionDefinition action, bool hitAny, bool hitWall)
     {
         if (hitAny) return;
-        if (hitWall) held.Feel(HeldView.MainHand, FeedbackKind.Blocked);
+        BlowOutcome outcome = hitWall ? BlowOutcome.HitSolid : BlowOutcome.SwingAir;
+        walker.BodyMotion.Trigger(new BlowCue(outcome, HandFor(ShownWeapon), MeleeLocalDirection(action), WeightForMelee(action)));
         Notice(definition.Text.Missed);
     }
 
     private void HandlePropHit(ActionDefinition action, string propNotice)
     {
         if (action.Delivery.Kind == DeliveryKind.Melee)
-            held.Feel(HeldView.MainHand, FeedbackKind.Struck);
+            walker.BodyMotion.Trigger(new BlowCue(BlowOutcome.HitLoose, HandFor(ShownWeapon), MeleeLocalDirection(action), WeightForMelee(action)));
         Notice(propNotice);
     }
 
     private void HandleFired(ActionDefinition action)
     {
         if (action.Delivery.Kind != DeliveryKind.Self)
-            held.Feel(HeldView.MainHand, FeedbackKind.Fired);
+            walker.BodyMotion.Trigger(new BlowCue(BlowOutcome.Fired, HandFor(ShownWeapon), -Vector3.UnitZ, WeightForShot(action)));
     }
 
     private void HandleMissed(ActionDefinition action) => Notice(definition.Text.Missed);
+
+    private float WeightForMelee(ActionDefinition action) =>
+        action.Delivery.Heavy ? definition.Held.BodyMotion.BlowWeights.Heavy : definition.Held.BodyMotion.BlowWeights.Light;
+
+    private float WeightForShot(ActionDefinition action) =>
+        action.Delivery.Heavy ? definition.Held.BodyMotion.BlowWeights.HeavyShot : definition.Held.BodyMotion.BlowWeights.Shot;
+
+    private static Vector3 MeleeLocalDirection(ActionDefinition action)
+    {
+        Vector3 way = action.Delivery.LocalWay;
+        Vector3 cameraLocal = new(way.X, way.Y, -way.Z);
+        return cameraLocal.LengthSquared() > 1e-6f ? Vector3.Normalize(cameraLocal) : -Vector3.UnitZ;
+    }
+
+    private Vector3 IncomingLocalDirection(ActorId attacker)
+    {
+        if (actors is null || attacker == ActorId.Nobody
+            || actors.Roster.PresenceOf(attacker) == Presence.Away
+            || actors.Roster.PresenceOf(actors.Player) == Presence.Away)
+        {
+            return Vector3.UnitZ;
+        }
+        Vector3 worldDir = actors.Roster.StandingOf(actors.Player).Middle - actors.Roster.StandingOf(attacker).Middle;
+        if (worldDir.LengthSquared() <= 1e-6f) return Vector3.UnitZ;
+        Vector3 d = Vector3.Normalize(worldDir);
+        Vector3 forward = walker.Forward.LengthSquared() > 1e-6f ? Vector3.Normalize(walker.Forward) : -Vector3.UnitZ;
+        Vector3 rawRight = Vector3.Cross(forward, Vector3.UnitY);
+        Vector3 right = rawRight.LengthSquared() > 1e-6f ? Vector3.Normalize(rawRight) : Vector3.UnitX;
+        Vector3 up = Vector3.Cross(right, forward);
+        return new Vector3(Vector3.Dot(d, right), Vector3.Dot(d, up), -Vector3.Dot(d, forward));
+    }
 
     private void Moment(string actionId, string moment, float at)
     {
@@ -461,6 +697,31 @@ internal sealed class PlayerCombat : IDisposable
         Appearance made = engine.Graphics.CreatePrimitive(new PrimitiveAppearanceRequest(geometry, false, Authored.Color(rgb)));
         appearances.Add(made);
         return made;
+    }
+
+    private sealed class ActiveReload(string weaponId, ActionDefinition action, float scale, ulong started)
+    {
+        internal string WeaponId { get; } = weaponId;
+        internal ActionDefinition Action { get; } = action;
+        internal float Scale { get; } = scale;
+        internal ulong Started { get; } = started;
+        internal float TotalDuration => Action.Duration * Scale;
+        internal float Elapsed { get; set; }
+        internal float CuedTo { get; set; } = -1f;
+        internal bool LandingCued { get; set; }
+        internal bool Refilled { get; set; }
+
+        internal DoingView ToDoingView()
+        {
+            float windup = Action.Timing.Windup * Scale;
+            float commit = Action.Timing.Commit * Scale;
+            float recovery = Action.Timing.Recovery * Scale;
+            if (Elapsed < windup)
+                return new DoingView(Action, ActionPhase.Windup, windup > 1e-4f ? Math.Clamp(Elapsed / windup, 0f, 1f) : 1f, Elapsed, Scale, Started);
+            if (Elapsed < windup + commit)
+                return new DoingView(Action, ActionPhase.Commit, commit > 1e-4f ? Math.Clamp((Elapsed - windup) / commit, 0f, 1f) : 1f, Elapsed, Scale, Started);
+            return new DoingView(Action, ActionPhase.Recovery, recovery > 1e-4f ? Math.Clamp((Elapsed - windup - commit) / recovery, 0f, 1f) : 1f, Elapsed, Scale, Started);
+        }
     }
 }
 

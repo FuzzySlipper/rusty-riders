@@ -1,0 +1,51 @@
+{
+  "amounts": {
+    "eyeBob": 1.0,
+    "handSway": 1.0,
+    "landingDip": 1.0,
+    "idleBreath": 0.5,
+    "viewBlow": 0.5,
+    "handBlow": 0.8,
+    "hitstopScale": 0.0
+  },
+  "headBob": {
+    "walk": {
+      "stepMetres": 1.6,
+      "rise": 0.03,
+      "sway": 0.012,
+      "rollDegrees": 0.35
+    },
+    "sprint": {
+      "stepMetres": 2.6,
+      "rise": 0.05,
+      "sway": 0.02,
+      "rollDegrees": 0.7
+    },
+    "blendSeconds": 0.15,
+    "landing": {
+      "metresPerSpeed": 0.01,
+      "softest": 3.0,
+      "deepest": 0.12,
+      "seconds": 0.4,
+      "down": 0.25
+    }
+  },
+  "heldSway": {
+    "blendSeconds": 0.2,
+    "acting": 0.25,
+    "longestStride": 1.5
+  },
+  "hitstop": {
+    "slowSpeed": 0.25,
+    "lightSeconds": 0.035,
+    "heavySeconds": 0.065,
+    "maxSeconds": 0.09
+  },
+  "blowWeights": {
+    "light": 0.85,
+    "heavy": 1.4,
+    "shot": 1.0,
+    "heavyShot": 1.35,
+    "hurt": 1.1
+  }
+}

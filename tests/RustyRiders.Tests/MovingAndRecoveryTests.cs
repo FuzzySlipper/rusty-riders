@@ -3,6 +3,7 @@ using Rusty.Engine;
 using Rusty.Engine.FirstPerson;
 using Rusty.Engine.Input;
 using RustyRiders.Game;
+using RustyRiders.Game.Held;
 using RustyRiders.Game.Player;
 using RustyRiders.Game.Ui;
 using RustyWorlds.Between;
@@ -28,7 +29,7 @@ public sealed class MovingAndRecoveryTests
         host.Call(engine =>
         {
             WalkerTuning tuning = WalkerTuning.Load(engine);
-            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            BodyMotionDefinition bobbing = BodyMotionDefinition.Load(engine);
             using TestWalkScene scene = new(engine,
             [
                 Floor(),
@@ -44,7 +45,6 @@ public sealed class MovingAndRecoveryTests
             for (int i = 0; i < 10; i++)
             {
                 walker.Step(default, jumpPressed: false, Step, 1f, Vector3.Zero);
-                walker.Present(Step);
             }
             Assert.True(walker.LastStep.Grounded);
             Assert.Equal(0L, walker.OnFoot.TotalSteps);
@@ -60,7 +60,6 @@ public sealed class MovingAndRecoveryTests
                 openTravelled += walker.LastStep.Travelled;
                 openStepsEarned += walker.LastStep.StepsEarned;
                 Assert.False(walker.LastStep.Blocked);
-                walker.Present(Step);
                 (float side, float up, float roll) = walker.Bob;
                 if (MathF.Abs(side) > 1e-4f || MathF.Abs(up) > 1e-4f || MathF.Abs(roll) > 1e-3f)
                     sawBob = true;
@@ -94,7 +93,6 @@ public sealed class MovingAndRecoveryTests
                 wallTravelled += walker.LastStep.Travelled;
                 wallStepsEarned += walker.LastStep.StepsEarned;
                 if (walker.LastStep.Blocked) blockedFrames++;
-                walker.Present(Step);
                 (float side, float up, float roll) = walker.Bob;
                 Assert.Equal(0f, side, 4);
                 Assert.Equal(0f, up, 4);
@@ -140,7 +138,7 @@ public sealed class MovingAndRecoveryTests
         host.Call(engine =>
         {
             WalkerTuning tuning = WalkerTuning.Load(engine);
-            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            BodyMotionDefinition bobbing = BodyMotionDefinition.Load(engine);
             using TestWalkScene scene = new(engine,
             [
                 Floor(),
@@ -240,7 +238,7 @@ public sealed class MovingAndRecoveryTests
         host.Call(engine =>
         {
             WalkerTuning tuning = WalkerTuning.Load(engine);
-            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            BodyMotionDefinition bobbing = BodyMotionDefinition.Load(engine);
             using TestWalkScene scene = new(engine,
             [
                 Floor(),
@@ -266,7 +264,6 @@ public sealed class MovingAndRecoveryTests
                 {
                     Assert.Equal(0f, walker.LastStep.LandingSpeed);
                 }
-                walker.Present(Step);
                 walker.Publish((i + 1) * Step);
             }
             Assert.Equal(1, landedCount);
@@ -281,7 +278,6 @@ public sealed class MovingAndRecoveryTests
             for (int i = 0; i < 20; i++)
             {
                 walker.Step(forward, false, Step, 1f, Vector3.Zero);
-                walker.Present(Step);
                 walker.Publish(3.0 + i * Step);
             }
             Assert.Equal(walker.EyePosition, walker.View.LastDrawnPose.Position);
@@ -444,7 +440,7 @@ public sealed class MovingAndRecoveryTests
         host.Call(engine =>
         {
             WalkerTuning tuning = WalkerTuning.Load(engine);
-            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            BodyMotionDefinition bobbing = BodyMotionDefinition.Load(engine);
             // Scene 1: a corridor (x = -0.55..+0.55) dead-ending at a solid wall at z = -2.2..-2.0,
             // with open floor directly behind the wall (z < -2.2) that recovery must never cross into.
             (Vector3 Min, Vector3 Max)[] baseBoxes =
@@ -526,7 +522,7 @@ public sealed class MovingAndRecoveryTests
         host.Call(engine =>
         {
             WalkerTuning tuning = WalkerTuning.Load(engine);
-            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            BodyMotionDefinition bobbing = BodyMotionDefinition.Load(engine);
             using TestWalkScene scene = new(engine, [Floor()], spawnFeet: Vector3.Zero);
             using Walker walker = new(engine, tuning, bobbing, scene);
             walker.SetFocus(ControlFocus.World);
@@ -636,7 +632,7 @@ public sealed class MovingAndRecoveryTests
         host.Call(engine =>
         {
             WalkerTuning tuning = WalkerTuning.Load(engine);
-            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            BodyMotionDefinition bobbing = BodyMotionDefinition.Load(engine);
             using TestWalkScene scene = new(engine, [Floor()], spawnFeet: Vector3.Zero);
             using Walker walker = new(engine, tuning, bobbing, scene);
             walker.SetFocus(ControlFocus.World);
@@ -692,7 +688,7 @@ public sealed class MovingAndRecoveryTests
         host.Call(engine =>
         {
             WalkerTuning tuning = WalkerTuning.Load(engine);
-            HeadBobTuning bobbing = HeadBobFile.Load(engine);
+            BodyMotionDefinition bobbing = BodyMotionDefinition.Load(engine);
             using TestWalkScene scene = new(engine, [Floor()], spawnFeet: new(0f, 0f, 0f))
             {
                 DescribeAt = pos => pos.Z < -8f ? "North Exhibit" : "Start Exhibit",

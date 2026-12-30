@@ -173,7 +173,7 @@ internal sealed class Play : IDisposable
     internal void CycleWeapon(int delta)
     {
         int count = Inventory.Weapons.Count;
-        if (count <= 1 || Busy) return;
+        if (count <= 1 || Using) return;
         int current = 0;
         for (int i = 0; i < count; i++)
             if (Combat.Holds(Inventory.Weapons[i])) { current = i; break; }
@@ -266,7 +266,7 @@ internal sealed class Play : IDisposable
         return notice;
     }
 
-    /// <summary>One world step: awake effects, enemy decisions, unified <see cref="CombatStrikes"/> step, body motion with pushes, range physics, and roster settle. Returns whether the player fell.</summary>
+    /// <summary>One world step: player movement and <see cref="RustyWorlds.Holding.BodyMotion"/>, awake effects, <see cref="RustyWorlds.Holding.HeldHands"/>, enemy decisions, unified <see cref="CombatStrikes"/> step, range physics, and roster settle. Returns whether the player fell.</summary>
     internal bool Step(float seconds, FpsInputFrame frame, bool jump)
     {
         if (useRemaining > 0f)
@@ -274,6 +274,12 @@ internal sealed class Play : IDisposable
             useRemaining -= seconds;
             if (useRemaining <= UseDue) useRemaining = 0f;
         }
+
+        // Step OnFoot + BodyMotion before HeldHands and Strikes so newly triggered impact hitstop takes effect on
+        // PlayTime.Rate at the end of this step instead of decaying immediately within the same step.
+        walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet), push: Combat.TakePush(),
+            calm: Combat.CurrentCalm(Using, walker.OnFoot.Crouched));
+
         if (actors is not null)
         {
             actors.SyncPlayer(walker.Feet, walker.LookState.YawRadians, walker.BodySize);
@@ -286,6 +292,7 @@ internal sealed class Play : IDisposable
         }
 
         Combat.SyncAim();
+        Combat.StepHands(seconds);
         Enemies.StepDecisions(seconds);
         strikes?.Step(seconds);
         Combat.StepHeld(seconds);
@@ -297,7 +304,10 @@ internal sealed class Play : IDisposable
             r.SetTargetCount(Enemies.AliveCount);
         }
 
-        walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet), push: Combat.TakePush());
+        Vector3 blowPush = Combat.TakePush();
+        if (blowPush.LengthSquared() > 1e-8f)
+            walker.ApplyShove(blowPush, seconds);
+
         actors?.FinishStep(seconds);
         return Defeated;
     }

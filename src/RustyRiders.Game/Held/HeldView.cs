@@ -5,16 +5,18 @@ using Rusty.Engine.FirstPerson;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Art;
 using RustyRiders.Game.Content;
+using RustyWorlds.Actors;
+using RustyWorlds.Holding;
+using ActorHands = RustyWorlds.Actors.Hands;
 
 namespace RustyRiders.Game.Held;
 
 /// <summary>
-/// What the two hands hold, drawn on the viewmodel layer: each hand's look published at rest where its stance seats it
-/// (the off hand mirrored), and moved through an action by an Engine tween timeline built from the look's motion,
-/// started as the action starts and eased back to rest when it is cut short; the arms reaching both hands' grips. Also
-/// the developer motion viewer, which shows any look in a hand, holds a key's pose, plays an action at a speed or shows
-/// a moment of it. Adapted from rusty-hotel's <c>CombatView</c> held presentation (Den doc `reuse`); each hand's tween
-/// state is a <see cref="HeldHand"/> and the arms an <see cref="ArmsSlot"/>.
+/// What the two hands hold, drawn on the viewmodel layer: each hand's look read side-effect-free from
+/// <see cref="HeldHands"/>, driven on real <see cref="Doing"/> phases through <see cref="HeldTimeline"/> (for clip-led
+/// arms) or Engine tween timelines (for weapon-led looks), and offset by <see cref="BodyMotion"/> gait, landing dip and
+/// blow jolts. Also hosts the developer motion viewer, which shows any look in a hand, holds a key's pose, plays an
+/// action at a speed or shows a moment of it.
 /// </summary>
 internal sealed class HeldView : IDisposable
 {
@@ -35,9 +37,6 @@ internal sealed class HeldView : IDisposable
     private readonly ArmsSlot arms;
     private readonly GripLandmarks grips;
     private readonly List<(int Hand, FeedbackKind Kind)> felt = [];
-    private readonly HeldSway sway;
-    // A put-away tween holds its last pose this much past its end, so the old look never shows at rest before the swap.
-    private const float PutAwayHold = .25f;
     private (int Hand, string Look, HeldPose? Pose)? viewing;
     // The main hand's look is held in both hands.
     private bool twoHanded;
@@ -53,13 +52,6 @@ internal sealed class HeldView : IDisposable
     private (ActionDefinition? Action, float Elapsed, float Scale) riddenAt;
     // Whether the clip leading the arms now moves the left hand too (an empty left hand then plays it).
     private bool leftLed;
-    // Active recoil/impact punches and smooth dip-and-raise swap carried onto clip-led arms via Carry / CarryTurn.
-    private readonly List<ClipPunch> clipPunches = [];
-    private const float ClipSwapDownSeconds = 0.09f, ClipSwapUpSeconds = 0.14f, ClipSwapDropMetres = 0.22f, ClipSwapPitchDegrees = -18f;
-    private float clipSwapElapsed;
-    private float clipSwapWorldStep;
-    private bool clipSwapActive;
-    private string clipSwapNext = "";
 
     /// <param name="firstObject">The published object id of the main hand's look; the off hand's and the arms' two are the next three.</param>
     internal HeldView(IEngineContext engine, HeldCatalog held, ulong firstObject)
@@ -70,7 +62,6 @@ internal sealed class HeldView : IDisposable
         hands = [new(engine, firstObject), new(engine, firstObject + 1)];
         arms = new ArmsSlot(engine, held, firstObject + 2);
         grips = new GripLandmarks(engine.Graphics, LandmarkSet);
-        sway = new HeldSway(held.Sway);
         foreach (HeldLookDefinition look in held.Looks)
             looks[look.Id] = look.Model is { } model && art.Model(model.Glb) is { } mesh ? (mesh.Appearance, mesh) : (Box(look.Box), null);
     }
@@ -80,12 +71,16 @@ internal sealed class HeldView : IDisposable
     /// <summary>Converted models that could not be opened (their looks are drawn as boxes) and arms rigs that did not open.</summary>
     internal IReadOnlyList<string> Problems => [.. art.Problems, .. arms.Problems];
 
-    /// <summary>How many feedback punches each hand has had since its motion last started (ended ones are counted until sampled).</summary>
+    /// <summary>How many developer feedback punches each hand has active.</summary>
     internal (int Main, int Off) Felt => (hands[MainHand].Layers.Count, hands[OffHand].Layers.Count);
 
-    /// <summary>Each hand's sway now (its grip's move, metres) and where it is in swapping what it holds.</summary>
-    internal ((Vector3 Sway, Swap Swap) Main, (Vector3 Sway, Swap Swap) Off) Swaying =>
-        ((hands[MainHand].Sway.Position, hands[MainHand].Swap), (hands[OffHand].Sway.Position, hands[OffHand].Swap));
+    /// <summary>Each hand's <see cref="BodyMotion"/> offset (metres) and live <see cref="HeldHands"/> transition phase.</summary>
+    internal ((Vector3 Motion, HeldPhase Phase) Main, (Vector3 Motion, HeldPhase Phase) Off) Swaying =>
+        ((hands[MainHand].MotionOffset.Position, hands[MainHand].Sample.Phase),
+         (hands[OffHand].MotionOffset.Position, hands[OffHand].Sample.Phase));
+
+    /// <summary>The clip frame last led onto the arms, if clip-led.</summary>
+    internal ArmClipFrame? ActiveClipFrame => arms.Drawn.Clip.Playing;
 
     /// <summary>The rig profile drawing the arms now.</summary>
     internal string Rig => arms.Id;
@@ -107,33 +102,45 @@ internal sealed class HeldView : IDisposable
     internal string? ShowRig(string id) => arms.Show(id);
 
     /// <summary>
-    /// The hands' looks as published (camera space, viewmodel layer): each at rest, or in the pose the motion viewer
-    /// holds; an action's motion plays over them as the Engine tween.
+    /// The hands' looks as published (camera space, viewmodel layer): side-effect-free projection over
+    /// <see cref="HeldHands"/>, <see cref="Doing"/> (via <see cref="HeldTimeline"/>), and <see cref="BodyMotion"/>.
     /// </summary>
-    /// <param name="twoHanded">The main hand's look is held in both hands: the off hand holds the main look's off grip.</param>
-    /// <param name="user">The weapon's authoritative <see cref="DoingView"/>, which leads clip-led arms. The off hand holds no look of its own.</param>
-    internal IEnumerable<AppearanceFact> Facts(string mainLook, bool twoHanded, bool visible, DoingView user)
+    internal IEnumerable<AppearanceFact> Facts(
+        HeldHands heldHands,
+        Func<string?, string> lookOf,
+        bool twoHanded,
+        bool visible,
+        Doing? doing,
+        DoingView user,
+        HandOffset rightMotion,
+        HandOffset leftMotion)
     {
-        // The motion viewer shows a look with an off grip in both hands when it shows it in the main hand.
-        // Each hand shows what it holds once a swap has drawn it (see Swaps); the viewer shows its look at once.
-        foreach (var (hand, wanted) in new[] { (hands[MainHand], mainLook), (hands[OffHand], "") })
-        {
-            hand.Wanted = wanted;
-            if (hand.Look == "") hand.Look = wanted;
-        }
+        HeldSample rightSample = heldHands.Sample(ActorHands.Right, doing);
+        HeldSample leftSample = heldHands.Sample(ActorHands.Left, doing);
+        hands[MainHand].Sample = rightSample;
+        hands[OffHand].Sample = leftSample;
+        hands[MainHand].MotionOffset = rightMotion;
+        hands[OffHand].MotionOffset = leftMotion;
+        hands[MainHand].Look = lookOf(rightSample.Shown);
+        hands[OffHand].Look = lookOf(leftSample.Shown);
         if (viewing is { } viewed) hands[viewed.Hand].Look = viewed.Look;
-        // A look held in both hands takes the off hand once it is drawn.
-        this.twoHanded = viewing is { } shownLook ? shownLook.Hand == MainHand && held.Look(shownLook.Look)!.Grips.Off is not null
-            : twoHanded && hands[MainHand].Look == mainLook;
-        if (armsPublished) Lead(user);
+
+        // A look held in both hands takes the off hand while shown.
+        this.twoHanded = viewing is { } shownLook
+            ? shownLook.Hand == MainHand && held.Look(shownLook.Look)!.Grips.Off is not null
+            : twoHanded;
+
+        if (armsPublished) Lead(doing, user, in rightSample, in rightMotion);
         else ridden = null; // sampled again once this snapshot is published
+
         for (int h = 0; h < hands.Length; h++)
         {
             if (Empty(h)) continue;
             HeldLookDefinition look = held.Look(hands[h].Look)!;
             HeldPose pose = viewing is { } view && view.Hand == h && Viewed() is { } shown ? shown : Placed(h);
             (Vector3 at, Quaternion turn) = h == MainHand && ridden is { } hold ? Held(look, hold) : Drawn(look, pose, h == OffHand);
-            bool drawn = !(h == OffHand && this.twoHanded) && hands[h].Swap != Swap.DrawNext;
+            bool drawn = (viewing is { } v && v.Hand == h)
+                || (h == MainHand ? rightSample.Visible : leftSample.Visible && !this.twoHanded);
             yield return new AppearanceFact(hands[h].Object, false, 0, new Transform(at, turn, Fit(look).Scale),
                 looks[look.Id].Appearance, visible && drawn, RenderLayer.Viewmodel);
         }
@@ -146,25 +153,17 @@ internal sealed class HeldView : IDisposable
         if (arms.Retired is { } retired) yield return retired;
     }
 
-    /// <summary>World seconds admitted, on which clip-led arms play, fade and recoil.</summary>
-    internal void Step(float seconds)
-    {
-        lead.Step(seconds);
-        clipSwapWorldStep += seconds;
-        for (int i = clipPunches.Count - 1; i >= 0; i--)
-        {
-            clipPunches[i].Elapsed += seconds;
-            if (clipPunches[i].Elapsed >= clipPunches[i].Punch.Seconds) clipPunches.RemoveAt(i);
-        }
-    }
+    /// <summary>World seconds admitted, on which clip-led arms play and fade.</summary>
+    internal void Step(float seconds) => lead.Step(seconds);
 
-    // Clip-led arms (Engine FirstPersonArms.Lead): the main hand's action clip, or its look's idle loop, where the drawing
-    // rig has clips for the look's motion; then where the look rides the hand. The arms are carried to the rig's clip
-    // framing, and by the hand's sway, recoil/impact punches and weapon-swap dip while clip-led.
-    private void Lead(DoingView user)
+    // Clip-led arms (Engine FirstPersonArms.Lead): driven by HeldTimeline.ClipAt on the real Doing timeline (or idle
+    // loop at rest), carried to the rig's framing plus BodyMotion.RightHand and HeldHands' smooth lower/raise dip.
+    private void Lead(Doing? doing, DoingView user, in HeldSample rightSample, in HandOffset rightMotion)
     {
-        ArmClipFrame? frame = lead.Frame(MainClips(), user);
-        leftLed = MainClips() is { } clips && user.Current is { } action && clips.MovesLeft(action.Id);
+        MotionClips? clips = MainClips();
+        ArmClipFrame? frame = lead.Frame(clips, doing, user);
+        string? activeId = doing?.Of(ActorHands.Right).Attack?.Name ?? user.Current?.Id;
+        leftLed = clips is not null && activeId is not null && clips.MovesLeft(activeId);
         arms.Drawn.Lead(frame, lead.Take());
         if (frame is null)
         {
@@ -173,13 +172,15 @@ internal sealed class HeldView : IDisposable
         }
         else
         {
-            (Vector3 punchMove, Vector3 punchTurn) = SampleClipPunches();
-            (Vector3 swapMove, Vector3 swapTurn) = SampleClipSwap();
-            arms.Drawn.Carry = held.Clips.Carry(Rig) + hands[MainHand].Sway.Position + punchMove + swapMove;
-            arms.Drawn.CarryTurn = HeldFrames.Turn(hands[MainHand].Sway.Rotation + punchTurn + swapTurn);
+            (Vector3 swapMove, Vector3 swapTurn) = SwapOffset(rightSample.LoweredEased);
+            arms.Drawn.Carry = held.Clips.Carry(Rig) + rightMotion.Position + swapMove;
+            arms.Drawn.CarryTurn = HeldFrames.Turn(rightMotion.Rotation + swapTurn);
         }
         ridden = null;
-        riddenAt = (user.Current, user.Elapsed, user.Scale);
+        float elapsed = doing is not null && HeldTimeline.TryPhaseTiming(doing, ActorHands.Right, out _, out float realElapsed, out _)
+            ? realElapsed
+            : user.Elapsed;
+        riddenAt = (user.Current, elapsed, user.Scale);
         if (arms.Drawn.Clip.Led > 0) ridden = arms.Drawn.Ride(Aim(MainHand));
     }
 
@@ -188,11 +189,10 @@ internal sealed class HeldView : IDisposable
         viewing is null && held.Look(hands[MainHand].Look) is { } look ? held.Clips.For(Rig, look.Motion) : null;
 
     /// <summary>
-    /// Once the looks are in the published snapshot: starts a hand's motion as its action starts (that far along
-    /// already), settles a hand back to rest when its action is cut short or its look changes, starts the punches felt,
-    /// and reaches the arms.
+    /// Once the looks are in the published snapshot: starts a weapon-led hand's motion as its action starts, settles a
+    /// hand back to rest when its action is cut short, runs developer preview punches, and reaches the arms.
     /// </summary>
-    internal void Animate(DoingView main)
+    internal void Animate(Doing? doing, DoingView main)
     {
         armsPublished = true;
         DoingView[] users = [main, Idle];
@@ -208,113 +208,30 @@ internal sealed class HeldView : IDisposable
                 else if (cutShort && hand.Running) hand.Begin(held.Motion.Settle(hand.Offset()), TweenClock.World);
             }
             if (viewing is not null) continue;
-            // A clip-led main hand's look rides the hand: no weapon tween moves it; swapping dips and raises the arms smoothly.
+            // A clip-led main hand's look rides the hand: no weapon tween moves it; HeldHands owns lowering/raising.
             if (h == MainHand && MainClips() is { } clips && (user.Current is not { } current || ArmsLead.Plays(clips, current)))
             {
                 hand.Cancel();
-                hand.Swap = Swap.None;
                 hand.StartedSeen = user.Started;
-                if (user.Current is not null || hand.Wanted == "")
-                {
-                    hand.Look = hand.Wanted;
-                    clipSwapActive = false;
-                }
-                else if (hand.Look != hand.Wanted)
-                {
-                    if (!clipSwapActive)
-                    {
-                        clipSwapActive = true;
-                        clipSwapElapsed = 0;
-                    }
-                    clipSwapNext = hand.Wanted;
-                }
                 continue;
             }
-            if (user.Started == hand.StartedSeen || user.Current is not { } action)
+            if (user.Started == hand.StartedSeen || user.Current is not { } action || hand.Look == "")
             {
                 hand.StartedSeen = user.Started;
-                if (!hand.Running || hand.Action is null) Swaps(hand, h == OffHand);
                 continue;
             }
             hand.StartedSeen = user.Started;
-            // An action begun mid-swap shows the weapon it is made with at once.
-            (hand.Look, hand.Swap) = (hand.Wanted, Swap.None);
             HeldLookDefinition look = held.Look(hand.Look)!;
             bool offHand = h == OffHand;
+            float elapsed = h == MainHand && doing is not null && HeldTimeline.TryPhaseTiming(doing, ActorHands.Right, out _, out float realElapsed, out _)
+                ? realElapsed
+                : user.Elapsed;
             TweenSegment[] timeline = held.Motion.Timeline(held.Motion.Motions[look.Motion], action, pose => Drawn(look, pose, offHand),
                 user.Scale, from: hand.Offset());
-            hand.Begin(timeline, TweenClock.World, user.Elapsed, action, user.Started, user.Scale);
+            hand.Begin(timeline, TweenClock.World, elapsed, action, user.Started, user.Scale);
         }
         Punch();
         Reach();
-    }
-
-    /// <summary>
-    /// Advances the weapons' sway by an update's host seconds over the rider's movement (feet, horizontal speed, ground,
-    /// walking and sprinting speeds), turned down under each hand's own action; the viewer shows its look without sway.
-    /// </summary>
-    internal void Present(double hostSeconds, Vector3 feet, float speed, bool grounded, (float Walk, float Sprint) speeds)
-    {
-        sway.Advance(hostSeconds, feet, speed, grounded, speeds.Walk, speeds.Sprint,
-            hands[MainHand].Action is not null && hands[MainHand].Running, hands[OffHand].Action is not null && hands[OffHand].Running);
-        for (int h = 0; h < hands.Length; h++)
-            hands[h].Sway = sway.Pose(hands[h].Look == "" ? null : held.Motion.Motions[held.Look(hands[h].Look)!.Motion].Loops, h == OffHand);
-        if (clipSwapActive && viewing is null)
-        {
-            float dt = MathF.Max((float)hostSeconds, clipSwapWorldStep);
-            float prev = clipSwapElapsed;
-            clipSwapElapsed += dt;
-            if (prev < ClipSwapDownSeconds && clipSwapElapsed >= ClipSwapDownSeconds && clipSwapNext != "")
-                hands[MainHand].Look = clipSwapNext;
-            if (clipSwapElapsed >= ClipSwapDownSeconds + ClipSwapUpSeconds)
-            {
-                if (clipSwapNext != "") hands[MainHand].Look = clipSwapNext;
-                clipSwapActive = false;
-            }
-        }
-        clipSwapWorldStep = 0;
-    }
-
-    // A hand swapping what it holds: puts the look it shows away (its motion's unequip, in real time), shows the one it
-    // holds hidden for an update, then draws it (its equip) from where the draw starts. A motion without a transition
-    // swaps at once; a change of mind while drawing puts the new look away again.
-    private void Swaps(HeldHand hand, bool offHand)
-    {
-        // A hand that holds nothing (the off hand, once the viewer lets it go) lets its look go at once.
-        if (hand.Wanted == "")
-        {
-            if (hand.Look != "") (hand.Look, hand.Swap) = ("", Swap.None);
-            hand.Cancel();
-            return;
-        }
-        HeldMotion motion = held.Motion.Motions[held.Look(hand.Look)!.Motion];
-        HeldLookDefinition look = held.Look(hand.Look)!;
-        switch (hand.Swap)
-        {
-            case Swap.None when hand.Look != hand.Wanted:
-                if (motion.Unequip is { } away)
-                {
-                    hand.Begin(HeldTimelines.Transition(motion, away, false, pose => Drawn(look, pose, offHand), hand.Offset(), PutAwayHold),
-                        TweenClock.Realtime);
-                    hand.Swap = Swap.PuttingAway;
-                }
-                else (hand.Look, hand.Swap) = (hand.Wanted, Swap.DrawNext);
-                break;
-            case Swap.PuttingAway when (hand.Elapsed ?? double.MaxValue) >= (motion.Unequip?.Seconds ?? 0):
-                (hand.Look, hand.Swap) = (hand.Wanted, Swap.DrawNext);
-                break;
-            case Swap.DrawNext:
-                if (motion.Equip is { } draw)
-                {
-                    hand.Begin(HeldTimelines.Transition(motion, draw, true, pose => Drawn(look, pose, offHand)), TweenClock.Realtime);
-                    hand.Swap = Swap.Drawing;
-                }
-                else hand.Swap = Swap.None;
-                break;
-            case Swap.Drawing when hand.Look != hand.Wanted || !hand.Running:
-                hand.Swap = Swap.None;
-                break;
-        }
     }
 
     /// <summary>Reaches the arms for both hands' grips where their looks are drawn now, each hand closed as its motion says.</summary>
@@ -384,13 +301,12 @@ internal sealed class HeldView : IDisposable
 
     internal void Reset()
     {
-        sway.Moved();
-        clipPunches.Clear();
-        clipSwapActive = false;
+        felt.Clear();
+        ridden = null;
         foreach (HeldHand hand in hands)
         {
             hand.Cancel();
-            (hand.Look, hand.Swap) = (hand.Wanted, Swap.None);
+            hand.MotionOffset = HandOffset.None;
         }
         viewing = null;
         viewingKey = null;
@@ -406,11 +322,7 @@ internal sealed class HeldView : IDisposable
     internal void View(int hand, string? look)
     {
         foreach (HeldHand each in hands)
-        {
             each.Cancel();
-            // The viewer shows its look at once; off, each hand shows what it holds again.
-            if (look is null) (each.Look, each.Swap) = (each.Wanted, Swap.None);
-        }
         viewing = look is null ? null : (hand, look, null);
         viewingKey = null;
     }
@@ -550,9 +462,21 @@ internal sealed class HeldView : IDisposable
 
     private MotionKey[]? Keys(string look, ActionDefinition action) => held.Motion.Motions[held.Look(look)!.Motion].Track(action.Id);
 
-    // Where a hand's look is published: at rest, swayed (the viewer's look does not sway).
-    private HeldPose Placed(int hand) => viewing is { } view && view.Hand == hand ? held.Motion.Motions[held.Look(hands[hand].Look)!.Motion].Poses[HeldMotion.Rest]
-        : hands[hand].Sway;
+    // Where a hand's look is published: at rest plus BodyMotion offset and HeldHands lower/raise dip (the viewer stays at rest).
+    private HeldPose Placed(int hand)
+    {
+        if (viewing is { } view && view.Hand == hand)
+            return held.Motion.Motions[held.Look(hands[hand].Look)!.Motion].Poses[HeldMotion.Rest];
+        HandOffset motion = hands[hand].MotionOffset;
+        (Vector3 swapMove, Vector3 swapTurn) = SwapOffset(hands[hand].Sample.LoweredEased);
+        return new HeldPose(motion.Position + swapMove, motion.Rotation + swapTurn);
+    }
+
+    private (Vector3 Move, Vector3 Turn) SwapOffset(float loweredEased) =>
+        loweredEased > 0f
+            ? (new Vector3(0f, -held.Holding.LowerDropMetres * loweredEased, 0f),
+               new Vector3(held.Holding.LowerPitchDegrees * loweredEased, 0f, 0f))
+            : (Vector3.Zero, Vector3.Zero);
 
     // The pose the viewer holds: the held key's, as its track says now (rest once the key is gone), or the pose it was given.
     private HeldPose? Viewed()
@@ -578,64 +502,17 @@ internal sealed class HeldView : IDisposable
         return (hold.Grip - Vector3.Transform(look.Grips.Main - fit.Translation, hold.Look), Quaternion.Normalize(hold.Look * fit.Rotation));
     }
 
-    // Starts the punches felt since the last update over each hand's motion as now drawn (and on clip-led arms via Carry/CarryTurn).
+    // Starts developer preview punches (riders.dev.held.feel) on weapon-led looks.
     private void Punch()
     {
         foreach (var (hand, kind) in felt)
         {
+            if (hands[hand].Look == "") continue;
             HeldPunch punch = held.Feedback.Punch(kind);
-            if (hand == MainHand && arms.Drawn.Clip.Led > 0)
-                clipPunches.Add(new ClipPunch(punch));
-            else
-                hands[hand].Layers.Start(hands[hand].Object, punch, Now(hand).Turn, hand == OffHand,
-                    viewing is null ? TweenClock.World : TweenClock.Realtime);
+            hands[hand].Layers.Start(hands[hand].Object, punch, Now(hand).Turn, hand == OffHand,
+                viewing is null ? TweenClock.World : TweenClock.Realtime);
         }
         felt.Clear();
-    }
-
-    private (Vector3 Move, Vector3 Turn) SampleClipPunches()
-    {
-        Vector3 move = Vector3.Zero, turn = Vector3.Zero;
-        foreach (ClipPunch active in clipPunches)
-        {
-            HeldPunch p = active.Punch;
-            float u = Math.Clamp(active.Elapsed / MathF.Max(p.Seconds, 1e-4f), 0, 1);
-            float decay = p.Decay switch
-            {
-                TweenEasingKind.CubicOut => MathF.Pow(1 - u, 3),
-                TweenEasingKind.Linear => 1 - u,
-                _ => (1 - u) * (1 - u),
-            };
-            // Fast kick peaking early (~22% into duration) and easing smoothly back to rest.
-            float wave = MathF.Sin(u * MathF.PI * p.Frequency) * decay * 1.9f;
-            move += p.Move * wave;
-            turn += p.Turn * wave;
-        }
-        return (move, turn);
-    }
-
-    private (Vector3 Move, Vector3 Turn) SampleClipSwap()
-    {
-        if (!clipSwapActive) return (Vector3.Zero, Vector3.Zero);
-        float drop;
-        if (clipSwapElapsed < ClipSwapDownSeconds)
-        {
-            float t = Math.Clamp(clipSwapElapsed / ClipSwapDownSeconds, 0, 1);
-            drop = t * t;
-        }
-        else
-        {
-            float t = Math.Clamp((clipSwapElapsed - ClipSwapDownSeconds) / ClipSwapUpSeconds, 0, 1);
-            float inv = 1 - t;
-            drop = inv * inv * inv;
-        }
-        return (new Vector3(0, -ClipSwapDropMetres * drop, 0), new Vector3(ClipSwapPitchDegrees * drop, 0, 0));
-    }
-
-    private sealed class ClipPunch(HeldPunch punch)
-    {
-        internal HeldPunch Punch { get; } = punch;
-        internal float Elapsed;
     }
 
     // How a look is drawn inside look space: its converted model centred on its bounds, scaled so its longest side is

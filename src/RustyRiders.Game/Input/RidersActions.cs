@@ -21,8 +21,11 @@ namespace RustyRiders.Game.Input;
 /// </summary>
 internal sealed class RidersActions : IDisposable
 {
-    /// <summary>PlayTime line name for weapon, spell and reload actions (backed by <c>playerDoing.IsActing</c>).</summary>
+    /// <summary>PlayTime line name for weapon, spell and reload actions (backed by <c>playerDoing.IsActing || hands.IsWorking</c>).</summary>
     internal const string CombatTakes = "action";
+
+    /// <summary>PlayTime line name for <see cref="RustyWorlds.Holding.HeldHands.IsChanging"/> weapon swaps.</summary>
+    internal const string ChangingHandsTakes = "changing hands";
 
     /// <summary>PlayTime line name for timed non-weapon uses (opening caches, consuming items).</summary>
     internal const string UsingTakes = "using";
@@ -302,7 +305,7 @@ internal sealed class RidersActions : IDisposable
             Plain = true,
             Takes = UsingTakes,
             Refuses = _ => RefuseCombatReady()
-                ?? (play.Combat.Busy ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
+                ?? (play.Combat.Busy || play.Combat.ChangingHands ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
                     : !play.CanUseInWorld() ? new Refusal(RefusalKind.TooFar, "Nothing in reach to use.") : null),
         });
         actions.Add(new PlayerAction("use-consumable", "Use the ready consumable.", _ => play.UseReadyConsumable())
@@ -310,7 +313,7 @@ internal sealed class RidersActions : IDisposable
             Plain = true,
             Takes = UsingTakes,
             Refuses = _ => RefuseCombatReady()
-                ?? (play.Combat.Busy ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
+                ?? (play.Combat.Busy || play.Combat.ChangingHands ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
                     : play.Inventory.Ready is null ? new Refusal(RefusalKind.AgainstTheRules, "No consumable carried.") : null),
         });
         actions.Add(new PlayerAction("weapon", "Select a carried weapon slot.", asked => play.Combat.Select((int)asked.Much!.Value - 1))
@@ -318,7 +321,8 @@ internal sealed class RidersActions : IDisposable
             Plain = true,
             Much = new Amount("slot", 1, RidersControls.WeaponSlotCount),
             NeedsMuch = true,
-            Refuses = asked => play.Busy ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
+            Takes = ChangingHandsTakes,
+            Refuses = asked => play.Using ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
                 : (int)asked.Much!.Value - 1 is var index && (index < 0 || index >= play.Inventory.Weapons.Count)
                     ? new Refusal(RefusalKind.AgainstTheRules, "No weapon in that slot.")
                     : null,
@@ -326,11 +330,13 @@ internal sealed class RidersActions : IDisposable
         actions.Add(new PlayerAction("previous-weapon", "Select the previous carried weapon.", _ => play.CycleWeapon(-1))
         {
             Plain = true,
+            Takes = ChangingHandsTakes,
             Refuses = _ => RefuseWeaponCycle(),
         });
         actions.Add(new PlayerAction("next-weapon", "Select the next carried weapon.", _ => play.CycleWeapon(1))
         {
             Plain = true,
+            Takes = ChangingHandsTakes,
             Refuses = _ => RefuseWeaponCycle(),
         });
         actions.Add(new PlayerAction("wait", "Let a brief moment of world time pass while standing still.", _ => playTime.LetPass(timeTuning.WaitSeconds))
@@ -410,7 +416,7 @@ internal sealed class RidersActions : IDisposable
 
     private Refusal? RefuseGuard() =>
         !play.Combat.CanGuard ? new Refusal(RefusalKind.AgainstTheRules, "Cannot guard with this weapon.")
-        : play.Combat.Busy ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
+        : play.Combat.Busy || play.Combat.ChangingHands ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
         : null;
 
     private Refusal? RefuseReload()
@@ -425,7 +431,7 @@ internal sealed class RidersActions : IDisposable
     }
 
     private Refusal? RefuseWeaponCycle() =>
-        play.Busy ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
+        play.Using ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
         : play.Inventory.Weapons.Count <= 1 ? new Refusal(RefusalKind.AgainstTheRules, "No other weapon carried.")
         : null;
 

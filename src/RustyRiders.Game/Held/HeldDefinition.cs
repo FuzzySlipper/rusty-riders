@@ -20,8 +20,10 @@ internal sealed record HeldCatalog(HeldLookDefinition[] Looks)
     [JsonIgnore] internal ArmsDefinition Arms { get; init; } = null!;
     /// <summary>What a hand feels as its action lands (<see cref="HeldFeedback.Path"/>).</summary>
     [JsonIgnore] internal HeldFeedback Feedback { get; init; } = null!;
-    /// <summary>How the weapons sway between and under actions (<see cref="SwayFile.Path"/>).</summary>
-    [JsonIgnore] internal SwayTuning Sway { get; init; } = null!;
+    /// <summary>Authored <see cref="RustyWorlds.Holding.HeldHands"/> timings and clip-swap feel (<see cref="HoldingDefinition.Path"/>).</summary>
+    [JsonIgnore] internal HoldingDefinition Holding { get; init; } = null!;
+    /// <summary>Authored <see cref="RustyWorlds.Holding.BodyMotion"/> gait, landing, sway and blow feel (<see cref="BodyMotionDefinition.Path"/>).</summary>
+    [JsonIgnore] internal BodyMotionDefinition BodyMotion { get; init; } = null!;
     /// <summary>The arms models the arms can be drawn by, by profile id (<see cref="ArmRigs.Directory"/>).</summary>
     [JsonIgnore] internal Dictionary<string, ArmRig> Rigs { get; init; } = null!;
     /// <summary>The looks the arms play baked clips for, per rig (<see cref="ArmClipCatalog.Path"/>).</summary>
@@ -32,7 +34,7 @@ internal sealed record HeldCatalog(HeldLookDefinition[] Looks)
     internal const string GripsDirectory = "held/grips/";
 
     /// <summary>The content files the held presentation reads, reloaded in place under <c>rusty dev</c> (RustyEngineLiveContent).</summary>
-    internal static readonly string[] Files = [Path, StanceCatalog.Path, HeldMotionCatalog.Path, ArmsDefinition.Path, HeldFeedback.Path, SwayFile.Path, ArmClipCatalog.Path, .. ArmRigs.Ids.Select(ArmRigs.PathOf)];
+    internal static readonly string[] Files = [Path, StanceCatalog.Path, HeldMotionCatalog.Path, ArmsDefinition.Path, HeldFeedback.Path, HoldingDefinition.Path, BodyMotionDefinition.Path, ArmClipCatalog.Path, .. ArmRigs.Ids.Select(ArmRigs.PathOf)];
 
     internal static HeldCatalog Load(IEngineContext engine)
     {
@@ -42,7 +44,8 @@ internal sealed record HeldCatalog(HeldLookDefinition[] Looks)
         HeldCatalog catalog = Authored.Read(engine, Path, HeldJson.Default.HeldCatalog) with
         {
             Motion = motion, Stances = StanceCatalog.Load(engine), Arms = arms, Rigs = rigs,
-            Feedback = HeldFeedback.Load(engine), Sway = SwayFile.Load(engine), Clips = ArmClipCatalog.Load(engine, rigs, motion)
+            Feedback = HeldFeedback.Load(engine), Holding = HoldingDefinition.Load(engine),
+            BodyMotion = BodyMotionDefinition.Load(engine), Clips = ArmClipCatalog.Load(engine, rigs, motion)
         };
         catalog.Validate();
         foreach (HeldLookDefinition look in catalog.Looks)
@@ -139,7 +142,9 @@ internal sealed record HeldCatalog(HeldLookDefinition[] Looks)
         }
         if (changed.Contains(ArmsDefinition.Path)) Arms.Take(fresh.Arms);
         if (changed.Contains(HeldFeedback.Path)) Feedback.Take(fresh.Feedback);
-        if (changed.Contains(SwayFile.Path)) Sway.Take(fresh.Sway);
+        if (changed.Contains(HoldingDefinition.Path)) Holding.Take(fresh.Holding);
+        if (changed.Contains(BodyMotionDefinition.Path))
+            Same(BodyMotion.Take(fresh.BodyMotion), $"{BodyMotionDefinition.Path} headBob or hitstop");
         if (changed.Contains(ArmClipCatalog.Path)) Clips.Take(fresh.Clips);
         foreach (var (id, rig) in Rigs)
         {
@@ -280,7 +285,6 @@ internal sealed record HeldNudge(Vector3 Grip, Vector3 Turn)
 [JsonSerializable(typeof(ArmsDefinition))]
 [JsonSerializable(typeof(ArmRig))]
 [JsonSerializable(typeof(HeldFeedback))]
-[JsonSerializable(typeof(SwayTuning))]
 internal sealed partial class HeldJson : JsonSerializerContext;
 
 // A solver's output carries its diagnostics beside the grip.

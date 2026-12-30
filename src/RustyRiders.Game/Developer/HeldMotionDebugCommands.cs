@@ -5,6 +5,7 @@ using Rusty.Engine.FirstPerson;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Combat;
 using RustyRiders.Game.Held;
+using RustyWorlds.Holding;
 
 namespace RustyRiders.Game.Developer;
 
@@ -172,7 +173,7 @@ internal sealed class HeldMotionDebugCommands(PlayerCombat combat, Action publis
         string frames = arms.HandFrames is { } f ? $"hand frames main [{f.Main.X:0}, {f.Main.Y:0}, {f.Main.Z:0}] off [{f.Off.X:0}, {f.Off.Y:0}, {f.Off.Z:0}] degrees" : "hand frames not measured yet";
         var (mainFelt, offFelt) = View.Felt;
         var (mainSway, offSway) = View.Swaying;
-        string Sway((System.Numerics.Vector3 Move, Swap Swap) s) => FormattableString.Invariant($"[{s.Move.X:0.###}, {s.Move.Y:0.###}, {s.Move.Z:0.###}] {s.Swap}");
+        string Sway((System.Numerics.Vector3 Move, HeldPhase Phase) s) => FormattableString.Invariant($"[{s.Move.X:0.###}, {s.Move.Y:0.###}, {s.Move.Z:0.###}] {s.Phase}");
         return DebugCommandResult.Success($"Rig {View.Rig}. Sway main {Sway(mainSway)}, off {Sway(offSway)}. Feedback punches main {mainFelt}, off {offFelt}. Lean [{arms.Lean.X:0.###}, {arms.Lean.Y:0.###}, {arms.Lean.Z:0.###}] m, reaching in [{arms.Reaching.X:0.###}, {arms.Reaching.Y:0.###}, {arms.Reaching.Z:0.###}] m. Wrist shortfall: main {main:0.###} m, off {off:0.###} m. Arm length main {mainLength:0.###} m, off {offLength:0.###} m; {frames}. {Clip(arms.Clip)}");
     }
 
@@ -278,7 +279,7 @@ internal sealed class HeldMotionDebugCommands(PlayerCombat combat, Action publis
     {
         if (!Enum.TryParse(kind, true, out FeedbackKind felt)) return Failure($"Feedback is {string.Join(", ", Enum.GetNames<FeedbackKind>()).ToLowerInvariant()}.");
         if (inHand is not ("main" or "off")) return Failure("The hand is main or off.");
-        View.Feel(inHand == "off" ? HeldView.OffHand : HeldView.MainHand, felt);
+        combat.TriggerDeveloperFeel(inHand == "off" ? HeldView.OffHand : HeldView.MainHand, felt);
         publish();
         return DebugCommandResult.Success($"The {inHand} hand feels {felt}.");
     }

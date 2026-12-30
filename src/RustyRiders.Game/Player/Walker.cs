@@ -1,12 +1,13 @@
 using System.Numerics;
 using Rusty.Engine;
-using Rusty.Engine.FirstPerson;
 using Rusty.Engine.Input;
 using RustyRiders.Game.Actors;
+using RustyRiders.Game.Held;
 using RustyRiders.Game.Input;
 using RustyWorlds.Actors;
 using RustyWorlds.Between;
 using RustyWorlds.Flying;
+using RustyWorlds.Holding;
 using RustyWorlds.Moving;
 using RustyWorlds.Places;
 using RustyWorlds.Playing;
@@ -17,8 +18,10 @@ namespace RustyRiders.Game.Player;
 
 /// <summary>
 /// First-person player body and camera: <see cref="OnFoot"/> prepares speeds, stance and deliberate travel around Engine
-/// character steps, <see cref="FirstPersonView"/> separates authoritative <see cref="Gaze"/> from visual head bob and
-/// discontinuity cuts, <see cref="StickControl"/> manages focus and post-deadzone stick latches over <see cref="FpsInput"/>,
+/// character steps, <see cref="BodyMotion"/> turns resolved <see cref="MoveStep"/> travel, landings and combat blows into
+/// camera-local <see cref="ViewOffset"/> and per-hand offsets, <see cref="FirstPersonView"/> separates authoritative
+/// <see cref="Gaze"/> from visual motion (respecting <see cref="FpsInput.CameraMotion"/>) and discontinuity cuts,
+/// <see cref="StickControl"/> manages focus and post-deadzone stick latches over <see cref="FpsInput"/>,
 /// <see cref="FlyingView"/> owns free flight, and <see cref="BodyRecovery"/> frees unresolved penetration safely.
 /// </summary>
 internal sealed class Walker : IDisposable
@@ -36,22 +39,20 @@ internal sealed class Walker : IDisposable
     private readonly FlyingView flying;
     private readonly BodyRecovery recovery;
     private readonly Camera camera;
-    private readonly HeadBob bob;
+    private BodyMotion bodyMotion;
     private IWalkScene scene;
     private LevelRoster? actors;
     private Barriers barriers;
     private WalkGround ground;
     private ulong commandSequence;
-    private float stepTravelled;
-    private float? stepLandedSpeed;
     private bool jumpPending;
 
-    internal Walker(IEngineContext engine, WalkerTuning tuning, HeadBobTuning bobbing, IWalkScene scene)
+    internal Walker(IEngineContext engine, WalkerTuning tuning, BodyMotionDefinition motion, IWalkScene scene)
     {
         this.engine = engine;
         this.tuning = tuning;
         this.scene = scene;
-        bob = new HeadBob(bobbing);
+        bodyMotion = motion.Create();
 
         CharacterControllerConfig standard = engine.Spatial.DefaultCharacterControllerConfig();
         baseline = standard with
@@ -110,6 +111,7 @@ internal sealed class Walker : IDisposable
 
     internal FpsInput Input { get; }
     internal OnFoot OnFoot => onFoot;
+    internal BodyMotion BodyMotion => bodyMotion;
     internal FirstPersonView View => view;
     internal StickControl Stick => stick;
     internal ControlFocus Focus => stick.Focus;
@@ -143,8 +145,26 @@ internal sealed class Walker : IDisposable
     internal Vector3 Forward => view.Forward;
     /// <summary>Authoritative gaze ray (steady eye + forward), unaffected by purely visual eye motion.</summary>
     internal Gaze Gaze => view.GazeAt(EyePosition);
-    /// <summary>The camera's head bob now (developer readout).</summary>
-    internal (float Side, float Up, float RollDegrees) Bob => bob.Now();
+    /// <summary>The purely visual view offset applied to <see cref="FirstPersonView"/> (zero while flying or when <see cref="FpsInput.CameraMotion"/> is 0).</summary>
+    internal ViewOffset EffectiveViewOffset =>
+        Flying || Input.CameraMotion <= 0f ? ViewOffset.None : bodyMotion.ViewOffset;
+    /// <summary>The camera's head bob now (developer readout), respecting <see cref="FpsInput.CameraMotion"/>.</summary>
+    internal (float Side, float Up, float RollDegrees) Bob
+    {
+        get
+        {
+            if (Flying || Input.CameraMotion <= 0f) return (0f, 0f, 0f);
+            ViewOffset offset = bodyMotion.ViewOffset;
+            float scale = Input.CameraMotion;
+            return (offset.LocalPosition.X * scale, offset.LocalPosition.Y * scale, offset.RollDegrees * scale);
+        }
+    }
+
+    /// <summary>Rebinds <see cref="BodyMotion"/> to share the live-reloaded <see cref="BodyMotionDefinition"/> owned by <see cref="HeldCatalog"/>.</summary>
+    internal void BindBodyMotion(BodyMotionDefinition definition) => bodyMotion = definition.Create();
+
+    /// <summary>Applies live-reloaded <see cref="BodyMotionDefinition"/> amounts in place.</summary>
+    internal void RefreshBodyMotion(BodyMotionDefinition definition) => bodyMotion.Amounts = definition.ToMotionAmounts();
 
     /// <summary>Updates <see cref="StickControl"/> focus ownership and live control sets.</summary>
     internal void SetFocus(ControlFocus focus, Presses? presses = null, string? ownerName = null)
@@ -226,9 +246,7 @@ internal sealed class Walker : IDisposable
             flying.Lift();
         jumpPending = false;
         onFoot.ReleaseInput();
-        stepTravelled = 0f;
-        stepLandedSpeed = null;
-        bob.Reset();
+        bodyMotion.Cut();
         view.Cut();
     }
 
@@ -238,8 +256,10 @@ internal sealed class Walker : IDisposable
     /// <param name="movementScale">How much of the movement speed moves the body (0 while stunned, else pace).</param>
     /// <param name="externalVelocity">A velocity driving the body regardless of input (a knockback effect).</param>
     /// <param name="push">Metres pushed this step by a blow or blast (<see cref="Doing.Goes"/>).</param>
+    /// <param name="calm">Plain gameplay action facts calming gait and breath in <see cref="BodyMotion"/>.</param>
     /// <param name="groundRevision">Optional caller revision bumped when scene collision changes while held.</param>
-    internal void Step(FpsInputFrame input, bool jumpPressed, float delta, float movementScale, Vector3 externalVelocity, Vector3 push = default, ulong groundRevision = 0)
+    internal void Step(FpsInputFrame input, bool jumpPressed, float delta, float movementScale, Vector3 externalVelocity,
+        Vector3 push = default, ActionCalm calm = default, ulong groundRevision = 0)
     {
         if (Flying) return;
 
@@ -296,9 +316,7 @@ internal sealed class Walker : IDisposable
             {
                 Motion = result.Motion;
                 Position = recovered.Feet + Vector3.UnitY * (Height / 2f + baseline.Shape.ContactSkin);
-                stepTravelled = 0f;
-                stepLandedSpeed = null;
-                bob.Reset();
+                bodyMotion.Cut();
                 view.Cut();
                 SyncActors();
             }
@@ -306,41 +324,58 @@ internal sealed class Walker : IDisposable
         }
 
         LastRecovery = null;
-        LastStep = onFoot.Settle(plan, before, receipt, delta);
+        MoveStep step = onFoot.Settle(plan, before, receipt, delta);
+        LastStep = step;
         Position = receipt.Transform.Translation;
-        Motion = LastStep.Motion;
+        Motion = step.Motion;
         view.Advance(delta);
-
-        stepTravelled += LastStep.Travelled;
-        if (LastStep.Landed)
-            stepLandedSpeed = MathF.Max(stepLandedSpeed ?? 0f, LastStep.LandingSpeed);
+        ActionCalm effectiveCalm = calm with { Crouched = calm.Crouched || step.Stance == CharacterStance.Crouched };
+        bodyMotion.Step(in step, tuning.Speed, tuning.SprintSpeed, delta, in effectiveCalm);
 
         recovery.NoteHealthy(new Spot(ScenePlace, Feet, view.Look.YawRadians), BodySize, Motion.Stance, Motion.Grounded);
         SyncActors();
     }
 
-    /// <summary>Moves the head bob on by an update's host seconds using deliberate <see cref="MoveStep"/> travel and landings.</summary>
-    internal void Present(double hostSeconds, bool worldHeld = false)
+    /// <summary>
+    /// Applies a same-step combat blow push (<see cref="Doing.Goes"/>) through <see cref="OnFoot"/> without advancing
+    /// <see cref="BodyMotion"/> a second time (shoves earn zero gait and must not decay freshly triggered hitstop).
+    /// </summary>
+    internal void ApplyShove(Vector3 shove, float delta)
     {
-        if (Flying)
+        if (Flying || shove.LengthSquared() <= 1e-8f || delta <= 0f) return;
+        moveRules.MovementScale = 0f;
+        CharacterMotion before = Motion;
+        MovePlan plan = onFoot.Prepare(baseline, before, Vector2.Zero, SurfaceGrip.Normal, delta, shove: shove);
+        try
         {
-            stepTravelled = 0f;
-            stepLandedSpeed = null;
-            return;
+            CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(
+                scene.Session,
+                Position,
+                before,
+                default,
+                ReadOnlyMemory<CharacterObstacle>.Empty,
+                ReadOnlyMemory<CharacterMeshInstance>.Empty,
+                plan.Config,
+                new CharacterControllerCommand(
+                    default,
+                    Vector2.Zero,
+                    view.Look.YawRadians,
+                    false,
+                    false,
+                    plan.CrouchRequested,
+                    plan.ExternalVelocity,
+                    plan.ExternalImpulse,
+                    delta,
+                    ++commandSequence)));
+            MoveStep step = onFoot.Settle(plan, before, receipt, delta);
+            Position = receipt.Transform.Translation;
+            Motion = step.Motion;
+            SyncActors();
         }
-        if (worldHeld && stepTravelled <= 0f && stepLandedSpeed is null)
-            return;
-
-        bob.Advance(
-            hostSeconds,
-            stepTravelled,
-            LastStep.Speed,
-            LastStep.Grounded && !Flying,
-            tuning.Speed,
-            tuning.SprintSpeed,
-            stepLandedSpeed);
-        stepTravelled = 0f;
-        stepLandedSpeed = null;
+        catch (EngineCallException failure) when (BodyRecovery.IsUnresolvedPenetration(failure))
+        {
+            // Next regular Step recovers cleanly if a shove wedged against geometry.
+        }
     }
 
     /// <summary>Binds the active scene's <see cref="LevelRoster"/> so player transforms stay synced and <see cref="Barriers"/> is shared.</summary>
@@ -418,7 +453,7 @@ internal sealed class Walker : IDisposable
 
     internal void Publish(double sampleTime, bool worldHeld = false)
     {
-        ViewOffset visualOffset = Flying ? ViewOffset.None : CurrentVisualOffset();
+        ViewOffset visualOffset = Flying ? ViewOffset.None : bodyMotion.ViewOffset;
         CameraSampleRequest sample = view.Sample(
             camera,
             EyePosition,
@@ -438,19 +473,8 @@ internal sealed class Walker : IDisposable
         Input.Dispose();
     }
 
-    private ViewOffset CurrentVisualOffset()
-    {
-        (float side, float up, float roll) = bob.Now();
-        return new ViewOffset(new Vector3(side, up, 0f), RollDegrees: roll);
-    }
-
-    // A placement, not a move: head bob and accumulated step travel start still (cut is emitted by FirstPersonView).
-    private void Stood()
-    {
-        stepTravelled = 0f;
-        stepLandedSpeed = null;
-        bob.Reset();
-    }
+    // A placement, not a move: gait, landing dip and blow impulses cut cleanly to rest (cut is emitted by FirstPersonView).
+    private void Stood() => bodyMotion.Cut();
 
     private void SyncActors() => actors?.SyncPlayer(Feet, view.Look.YawRadians, BodySize);
 

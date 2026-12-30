@@ -4,6 +4,9 @@ using Rusty.Engine;
 using Rusty.Engine.FirstPerson;
 using RustyRiders.Game.Actions;
 using RustyRiders.Game.Content;
+using RustyWorlds.Actors;
+using RustyWorlds.Holding;
+using ActorHands = RustyWorlds.Actors.Hands;
 
 namespace RustyRiders.Game.Held;
 
@@ -114,14 +117,28 @@ internal sealed class ArmsLead
         return seconds;
     }
 
-    /// <summary>The clip for a hand's action, its idle loop at rest, or null (weapon-led) for an action without one.</summary>
-    internal ArmClipFrame? Frame(MotionClips? clips, DoingView user)
+    /// <summary>
+    /// The clip for a hand's active <see cref="Doing"/> action via <see cref="HeldTimeline.ClipAt"/> (so strike marks
+    /// stay locked to real <see cref="Strikes"/> contact under <c>action-time</c> scaling), its active non-combat work
+    /// (such as a gun reload driven by <see cref="HeldHands"/>), its idle loop at rest, or null (weapon-led) for an
+    /// action without a clip.
+    /// </summary>
+    internal ArmClipFrame? Frame(MotionClips? clips, Doing? doing, DoingView user)
     {
         if (clips is null) return null;
-        if (user.Current is not { } action) return new(clips.Idle.Clip, (float)(idle / clips.Idle.Seconds % 1));
-        if (!clips.Actions.TryGetValue(action.Id, out ArmClip? clip)) return null;
-        PhaseTiming timing = HeldMotionCatalog.Timing(action);
-        return clip.At(new(timing.Windup * user.Scale, timing.Commit * user.Scale, timing.Recovery * user.Scale), user.Elapsed);
+        if (doing is not null && HeldTimeline.TryPhaseTiming(doing, ActorHands.Right, out _, out _, out _)
+            && doing.Of(ActorHands.Right).Attack is { } attack)
+        {
+            if (!clips.Actions.TryGetValue(attack.Name, out ArmClip? clip)) return null;
+            return HeldTimeline.ClipAt(doing, ActorHands.Right, clip);
+        }
+        if (user.Current is { } action)
+        {
+            if (!clips.Actions.TryGetValue(action.Id, out ArmClip? clip)) return null;
+            PhaseTiming timing = HeldMotionCatalog.Timing(action);
+            return clip.At(new(timing.Windup * user.Scale, timing.Commit * user.Scale, timing.Recovery * user.Scale), user.Elapsed);
+        }
+        return new(clips.Idle.Clip, (float)(idle / clips.Idle.Seconds % 1));
     }
 
     /// <summary>Whether an action plays a clip on these clips (its motion is then not tweened).</summary>

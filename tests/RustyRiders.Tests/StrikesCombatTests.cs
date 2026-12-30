@@ -965,7 +965,7 @@ public sealed class StrikesCombatTests
         int index = product.Play.Inventory.Weapons
             .Select((item, i) => (item, i))
             .First(entry => entry.item.Id == itemId).i;
-        product.Play.Combat.Select(index);
+        product.Play.Combat.Equip(index);
         Assert.Equal(itemId, product.Play.Combat.Held.Item.Id);
     }
 

@@ -2,23 +2,25 @@ using System.Numerics;
 using Rusty.Engine;
 using Rusty.Engine.FirstPerson;
 using RustyRiders.Game.Actions;
+using RustyWorlds.Holding;
 
 namespace RustyRiders.Game.Held;
 
 /// <summary>
-/// One hand's held look and the motion playing on it: the look it shows, the tween last started on its object (the
-/// timeline it plays, so where it shows the look can be sampled; the look it was started for; the action start it plays,
-/// 0 for a settle or the viewer; and that action), the feedback punches layered over it, and the time scale and speed
-/// its keys are read at. Split from <see cref="HeldView"/>.
+/// One hand's held look and the motion playing on it: the look it shows (driven by <see cref="HeldHands"/>), the tween
+/// last started on its object (the timeline it plays, so where it shows the look can be sampled; the look it was started
+/// for; the action start it plays, 0 for a settle or the viewer; and that action), the <see cref="BodyMotion"/> offset
+/// and <see cref="HeldSample"/> snapshot, developer feedback layers, and the time scale and speed its keys are read at.
+/// Split from <see cref="HeldView"/>.
 /// </summary>
 internal sealed class HeldHand(IEngineContext engine, ulong objectId)
 {
-    /// <summary>The look the hand shows, and the one it holds (they differ while it swaps).</summary>
-    internal string Look = "", Wanted = "";
-    /// <summary>Where the hand is in swapping what it holds.</summary>
-    internal Swap Swap;
-    /// <summary>The hand's sway this update, as a pose from rest.</summary>
-    internal HeldPose Sway = HeldPose.Rest;
+    /// <summary>The look the hand currently shows.</summary>
+    internal string Look = "";
+    /// <summary>Latest read-only <see cref="HeldHands"/> sample for this hand.</summary>
+    internal HeldSample Sample;
+    /// <summary>Latest camera-space <see cref="BodyMotion"/> offset for this hand.</summary>
+    internal HandOffset MotionOffset = HandOffset.None;
     internal (TweenHandle Handle, TweenStartRequest Request, string Look, ulong Started)? Tween;
     internal ActionDefinition? Action;
     /// <summary>The last action start of this hand's user that its motion has followed.</summary>

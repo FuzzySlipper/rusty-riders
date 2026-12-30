@@ -109,12 +109,12 @@ internal static class HeldTunables
             ]) { File = HeldMotionCatalog.Path });
         }
         // Sway: how quickly it blends, how much stays under an action, and the shown look's loops' size and cycle.
-        SwayTuning swayTuning = held.Sway;
+        SwayTuning swayTuning = held.BodyMotion.HeldSway;
         List<Tunable> swaying =
         [
-            new(new("sway.blend", "blend seconds", TunableKind.Slider, .02f, 1, .01f, swayTuning.BlendSeconds) { Source = new(SwayFile.Path, "/blendSeconds") },
+            new(new("sway.blend", "blend seconds", TunableKind.Slider, .02f, 1, .01f, swayTuning.BlendSeconds) { Source = new(BodyMotionDefinition.Path, "/heldSway/blendSeconds") },
                 v => swayTuning.BlendSeconds = v),
-            new(new("sway.acting", "kept under an action", TunableKind.Slider, 0, 1, .05f, swayTuning.Acting) { Source = new(SwayFile.Path, "/acting") },
+            new(new("sway.acting", "kept under an action", TunableKind.Slider, 0, 1, .05f, swayTuning.Acting) { Source = new(BodyMotionDefinition.Path, "/heldSway/acting") },
                 v => swayTuning.Acting = v)
         ];
         foreach (var (state, loop) in motion.Loops?.Named ?? [])

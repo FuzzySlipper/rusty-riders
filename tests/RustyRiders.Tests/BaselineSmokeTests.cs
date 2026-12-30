@@ -131,11 +131,14 @@ public sealed class BaselineSmokeTests
                     int healthAfter = dummy.Stats.Track(ActorStats.HealthTrack).ValueInt;
                     Assert.True(healthAfter < healthBefore, $"Expected flintlock shot to hurt dummy ({healthBefore} -> {healthAfter}).");
 
-                    // Reload refills the spent round.
+                    // Reload refills the spent round via HeldHands.BeginWork / WorkAvailable.
                     float? reloadCost = product.Play.Combat.Reload();
                     Assert.NotNull(reloadCost);
                     for (int i = 0; i < 90; i++)
+                    {
+                        product.Play.Combat.StepHands((float)RidersHost.FixedDelta);
                         product.Play.Strikes!.Step((float)RidersHost.FixedDelta);
+                    }
                     Assert.Equal(loadedBefore, product.Play.Combat.Held.Loaded);
 
                     // Defeat ends the run, increments saved run counter, and resets haul.
