@@ -10,19 +10,23 @@ using RustyRiders.Game.Levels;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
 using RustyRiders.Game.Range;
+using RustyWorlds.Playing;
 
 namespace RustyRiders.Game.Run;
 
 /// <summary>
-/// Playing in a level: the player's vitals, inventory and combat, the level's enemies and pickups, and the controls
-/// that act on them. Composes those owners for each world step and each update; the run decides which level, at what
-/// depth and reward, and what a fall costs.
+/// Playing in a level: the player's vitals, inventory and combat, the level's enemies and pickups, and the domain
+/// actions that operate on them. Composes those owners for each world step and each update; the run decides which
+/// level, at what depth and reward, and what a fall costs.
 /// </summary>
 internal sealed class Play : IDisposable
 {
+    private const float UseDue = 1e-4f;
+
     private readonly Walker walker;
     private readonly MechanicsDefinition mechanics;
     private RangeScene? range;
+    private float useRemaining;
 
     internal Play(IEngineContext engine, Walker walker, float bodyRadius)
     {
@@ -51,10 +55,21 @@ internal sealed class Play : IDisposable
     internal ItemCatalog Items { get; }
     internal MechanicsDefinition Mechanics => mechanics;
     internal MechanicsMessages MechanicsText => mechanics.Text;
+    /// <summary>Whether a timed non-weapon use (opening a cache or consuming an item) is under way.</summary>
+    internal bool Using => useRemaining > 0f;
+    /// <summary>Whether the player's hands are busy with either a weapon action or a timed item/cache use.</summary>
+    internal bool Busy => Combat.Busy || Using;
+    /// <summary>The most recent refused gameplay action, if any.</summary>
+    internal Refusal? LastRefusal { get; private set; }
+
+    /// <summary>Records the latest refusal (or clears it on an accepted action).</summary>
+    internal void RecordRefusal(Refusal? refusal) => LastRefusal = refusal;
 
     /// <summary>Takes up a scene: a level's chase and caches, the combat range's wanderers and physics clutter, or the gallery.</summary>
     internal void Enter(IWalkScene scene, string tileset, int seed, int depth, float rewardMultiplier)
     {
+        useRemaining = 0f;
+        LastRefusal = null;
         Combat.Enter(scene.Session);
         if (scene is LevelScene level)
         {
@@ -81,45 +96,57 @@ internal sealed class Play : IDisposable
     /// <summary>The player as they start a run: whole, with the kit.</summary>
     internal void ResetPlayer()
     {
+        useRemaining = 0f;
+        LastRefusal = null;
         Vitals.Reset();
         Inventory.Reset();
         Combat.Reset();
     }
 
-    /// <summary>
-    /// The player's controls this update: number keys take a carried weapon into the main hand; E uses a focused range
-    /// console button or opens/takes nearby pickups, Q uses the ready consumable, primary uses the main hand, R reloads.
-    /// Nothing acts in the gallery, in flight or while stunned. Returns the world seconds what began now costs.
-    /// </summary>
-    internal float Act(PhysicalInputState physical, bool combatActive)
+    /// <summary>Whether a range console button, closed cache or ground pickup is currently in reach to use.</summary>
+    internal bool CanUseInWorld() =>
+        range?.UseButton(walker.Feet, walker.EyePosition, walker.Forward) is not null
+        || Pickups.Prompt(walker.Feet).Length > 0;
+
+    /// <summary>Uses the focused range console button, or opens/takes the nearest cache or pickup within reach.</summary>
+    internal void UseInWorld()
     {
-        KeyboardControl[] slots = [KeyboardControl.Digit1, KeyboardControl.Digit2, KeyboardControl.Digit3, KeyboardControl.Digit4,
-            KeyboardControl.Digit5, KeyboardControl.Digit6, KeyboardControl.Digit7, KeyboardControl.Digit8, KeyboardControl.Digit9];
-        for (int i = 0; i < slots.Length; i++)
-            if (physical.Pressed(slots[i])) Combat.Select(i);
-        if (!combatActive || walker.Flying || Vitals.Stats.Effects.Stunned) return 0;
-        if (!Combat.Busy && physical.Pressed(KeyboardControl.KeyE))
+        if (range?.UseButton(walker.Feet, walker.EyePosition, walker.Forward) is { } button)
         {
-            if (range?.UseButton(walker.Feet, walker.EyePosition, walker.Forward) is { } button)
-            {
-                TriggerRangeButton(button);
-                return 0;
-            }
-            if (Pickups.Use(walker.Feet, Inventory) is { } taken)
-            {
-                Combat.Announce(taken.Notice);
-                return taken.Seconds;
-            }
+            TriggerRangeButton(button);
+            return;
         }
-        if (!Combat.Busy && physical.Pressed(KeyboardControl.KeyQ) && Inventory.Use(mechanics) is { } used)
+        if (Pickups.Use(walker.Feet, Inventory) is { } taken)
+        {
+            Combat.Announce(taken.Notice);
+            BeginUse(taken.Seconds);
+        }
+    }
+
+    /// <summary>Uses the ready consumable from the inventory and starts its world-time duration.</summary>
+    internal void UseReadyConsumable()
+    {
+        if (Inventory.Use(mechanics) is { } used)
         {
             Combat.Announce(Template.Fill(Pickups.Text.Used, ("item", used.Name)));
-            return used.Consumable!.Seconds;
+            BeginUse(used.Consumable!.Seconds);
         }
-        float? cost = physical.Pressed(PointerButton.Primary) ? Combat.Use()
-            : physical.Pressed(KeyboardControl.KeyR) ? Combat.Reload()
-            : null;
-        return cost ?? 0;
+    }
+
+    /// <summary>Cycles the weapon in hand forward or backward through carried weapons.</summary>
+    internal void CycleWeapon(int delta)
+    {
+        int count = Inventory.Weapons.Count;
+        if (count <= 1 || Busy) return;
+        int current = 0;
+        for (int i = 0; i < count; i++)
+            if (Combat.Holds(Inventory.Weapons[i])) { current = i; break; }
+        Combat.Select((current + delta % count + count) % count);
+    }
+
+    private void BeginUse(float seconds)
+    {
+        if (seconds > 0f) useRemaining = MathF.Max(useRemaining, seconds);
     }
 
     /// <summary>
@@ -147,6 +174,7 @@ internal sealed class Play : IDisposable
                     case "takeOff": changed |= Inventory.TakeOff(index); break;
                     case "use" when Inventory.UseAt(mechanics, index) is { } used:
                         Combat.Announce(Template.Fill(Pickups.Text.Used, ("item", used.Name)));
+                        BeginUse(used.Consumable!.Seconds);
                         changed = true;
                         break;
                 }
@@ -205,6 +233,11 @@ internal sealed class Play : IDisposable
     /// <summary>One world step: effects, enemies, range physics, the player's action and shots, then the body. Returns whether the player fell.</summary>
     internal bool Step(float seconds, FpsInputFrame frame, bool jump)
     {
+        if (useRemaining > 0f)
+        {
+            useRemaining -= seconds;
+            if (useRemaining <= UseDue) useRemaining = 0f;
+        }
         Vitals.Step(seconds);
         Enemies.Step(seconds, Combat.Actor);
         if (range is { } r)

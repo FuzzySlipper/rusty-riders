@@ -5,7 +5,7 @@ using RustyRiders.Game.Held;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
 using RustyRiders.Game.Run;
-using RustyRiders.Game.Time;
+using RustyWorlds.Time;
 
 namespace RustyRiders.Game.Ui;
 
@@ -21,7 +21,7 @@ internal static class Hud
 {
     private const int ProblemsShown = 4;
 
-    internal static UiValue Create(IWalkScene scene, Walker walker, TimeFlow time, Play play, Expedition run, UiFonts fonts, MenuFacts menu)
+    internal static UiValue Create(IWalkScene scene, Walker walker, PlayTime time, double worldSeconds, Play play, Expedition run, UiFonts fonts, MenuFacts menu)
     {
         UiValueWriter w = new();
         string problems = scene.Problems.Count == 0 ? ""
@@ -38,9 +38,9 @@ internal static class Hud
             w.Text("problems", problems),
             w.Text("exhibit", rift ?? scene.Describe(walker.Position)),
             w.Text("position", FormattableString.Invariant($"{(walker.Flying ? "flying" : "walking")} · {walker.Feet.X:0.0}, {walker.Feet.Y:0.0}, {walker.Feet.Z:0.0}")),
-            w.Text("time", time.State.Describe(time.Tuning.HeldRate)),
-            w.Flag("held", time.State.Rate <= time.Tuning.HeldRate && time.State.AdvanceSeconds <= 0),
-            w.Text("worldTime", FormattableString.Invariant($"{time.WorldSeconds:0.0} s")),
+            w.Text("time", DescribeTime(time)),
+            w.Flag("held", !time.Goes),
+            w.Text("worldTime", FormattableString.Invariant($"{worldSeconds:0.0} s")),
             w.Number("health", vitals.Health.ValueInt),
             w.Number("healthMax", vitals.Health.MaximumValue),
             Tracks(w, vitals.Stats),
@@ -85,6 +85,15 @@ internal static class Hud
         (Items.ItemDefinition item, int loaded, int size) = combat.Held;
         return w.Object("hand", w.Text("name", item.Name), w.Text("icon", item.Icon), w.Number("loaded", loaded), w.Number("size", size),
             w.Flag("acting", combat.Acting is not null));
+    }
+
+    /// <summary>Whether the world is held, advancing for an action/wait, or running (with slow-motion factor if partial stick).</summary>
+    private static string DescribeTime(PlayTime time)
+    {
+        if (!time.Goes) return "held";
+        if (time.ByHand || time.BusyWith is not null) return "advancing";
+        double rate = time.Rate;
+        return rate >= 1d ? "running" : FormattableString.Invariant($"running · {rate:0.00}×");
     }
 
     /// <summary>An effect's name with its stacks, time left and any ward left, from the authored templates.</summary>

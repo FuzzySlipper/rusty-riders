@@ -66,6 +66,8 @@ internal sealed class PlayerCombat : IDisposable
     internal IReadOnlyList<TrainingDummy> Dummies => dummies;
     /// <summary>Whether the weapon's action is under way (what needs the hands free waits: taking, using, swapping).</summary>
     internal bool Busy => user.Busy;
+    /// <summary>How many weapon actions have begun since the last reset (for timing and buffering checks).</summary>
+    internal ulong ActionCount => user.Started;
     internal HeldView View => held;
     internal ActionDefinition? Action(string id) => definition.Actions.Action(id);
 
@@ -118,6 +120,31 @@ internal sealed class PlayerCombat : IDisposable
     /// <summary>The weapon's action under way: its phase label and how far through it is (0 to 1), or none.</summary>
     internal (string Label, float Progress)? Acting => user.Current is { } current
         ? (user.Phase == ActionPhase.Windup ? current.WindupLabel : current.CommitLabel, user.PhaseProgress) : null;
+
+    /// <summary>Checks whether the weapon in hand can start its action right now, without spending costs or starting it.</summary>
+    internal (ActionRefusal Kind, string? AuthoredNotice) CheckUse()
+    {
+        ActionDefinition action = definition.Actions.Action(weapon.Weapon!.Action)!;
+        ActionRefusal readiness = user.Readiness(action);
+        if (readiness != ActionRefusal.None) return (readiness, null);
+        if (action.Cost.Rounds > Loaded(weapon))
+            return CheckReload().Kind == ActionRefusal.None ? (ActionRefusal.None, null) : (ActionRefusal.Cost, definition.Text.Empty);
+        foreach ((string track, int amount) in action.Cost.Tracks)
+            if (vitals.Stats.Track(track).ValueInt < amount)
+                return (ActionRefusal.Cost, Template.Fill(definition.Text.Short, ("track", mechanics.Tracks.First(t => t.Id == track).Name)));
+        return (ActionRefusal.None, null);
+    }
+
+    /// <summary>Checks whether the weapon in hand can reload right now, without starting it.</summary>
+    internal (ActionRefusal Kind, string? AuthoredNotice) CheckReload()
+    {
+        if (user.Busy) return (ActionRefusal.Busy, null);
+        if (weapon.Weapon is not { Reload: not null, Magazine: { } magazine }) return (ActionRefusal.Cost, null);
+        if (Loaded(weapon) >= magazine.Size) return (ActionRefusal.Cost, null);
+        if (vitals.Stats.Track(magazine.Track).ValueInt <= 0)
+            return (ActionRefusal.Cost, Template.Fill(definition.Text.Short, ("track", mechanics.Tracks.First(t => t.Id == magazine.Track).Name)));
+        return (ActionRefusal.None, null);
+    }
 
     /// <summary>Uses the weapon in hand. Returns the world seconds the action costs, or null when it could not start.</summary>
     internal float? Use()

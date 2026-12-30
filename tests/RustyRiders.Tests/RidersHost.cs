@@ -70,6 +70,15 @@ internal static class RidersHost
         PayloadData = Encoding.UTF8.GetBytes($"{{\"action\":\"{action}\"}}"),
     };
 
+    internal static ProductInputEvent InventoryIntent(string action, int index) => new()
+    {
+        Kind = InputEventKind.DirectProductPayload,
+        ValueKind = InputValueKind.ProductPayload,
+        Intent = Encoding.UTF8.GetBytes("riders.inventory"),
+        PayloadContract = Encoding.UTF8.GetBytes("riders.inventory.v1"),
+        PayloadData = Encoding.UTF8.GetBytes($"{{\"action\":\"{action}\",\"index\":{index}}}"),
+    };
+
     internal static ProductInputEvent KeyDown(KeyboardControl control) => new()
     {
         Kind = InputEventKind.Key,
@@ -98,13 +107,53 @@ internal static class RidersHost
         Edge = InputEdge.Released,
     };
 
+    internal static ProductInputEvent PointerDelta(float dx, float dy) => new()
+    {
+        Kind = InputEventKind.PointerDelta,
+        X = dx,
+        Y = dy,
+    };
+
+    internal static ProductInputEvent Wheel(WheelDirection direction) => new()
+    {
+        Kind = InputEventKind.Wheel,
+        Edge = InputEdge.Pressed,
+        Y = direction == WheelDirection.Up ? -100f : 100f,
+    };
+
+    internal static ProductInputEvent ControllerButtonDown(ControllerButton button) => new()
+    {
+        Kind = InputEventKind.ControllerButton,
+        ControllerButton = button,
+        Edge = InputEdge.Pressed,
+    };
+
+    internal static ProductInputEvent ControllerButtonUp(ControllerButton button) => new()
+    {
+        Kind = InputEventKind.ControllerButton,
+        ControllerButton = button,
+        Edge = InputEdge.Released,
+    };
+
+    internal static ProductInputEvent ControllerAxis(ControllerAxis axis, float value) => new()
+    {
+        Kind = InputEventKind.ControllerAxis,
+        ControllerAxis = axis,
+        X = value,
+    };
+
+    internal static ProductInputEvent Clear(InputClearReason reason = InputClearReason.FocusLoss) => new()
+    {
+        Kind = InputEventKind.Clear,
+        ClearReason = reason,
+    };
+
     /// <summary>Drives <see cref="RustyRidersProduct.Update"/> with simulated gameplay-time step admission.</summary>
     internal sealed class Driver
     {
         private readonly IEngineContext engine;
         private readonly RustyRidersProduct product;
         private ulong simulationStep;
-        private uint advanceRemaining;
 
         internal Driver(IEngineContext engine, RustyRidersProduct product)
         {
@@ -114,7 +163,6 @@ internal static class RidersHost
         }
 
         internal double GameplayRate => engine.GameplayTime.Read().Rate;
-        internal uint AdvanceRemainingSteps => advanceRemaining;
 
         /// <summary>Leaves the main menu into active level play.</summary>
         internal void EnterPlay()
@@ -123,29 +171,22 @@ internal static class RidersHost
             Tick(0);
         }
 
+        /// <summary>Enters play and settles initial spawn onto the floor so the waiting world holds cleanly.</summary>
+        internal void EnterPlayAndSettle()
+        {
+            EnterPlay();
+            for (int i = 0; i < 20 && product.Walker.Airborne; i++) Tick();
+            Tick();
+        }
+
         /// <summary>
-        /// Runs one host frame (<see cref="FixedDelta"/>), admitting steps from the Engine's live gameplay-time state
-        /// (or an explicit <paramref name="admittedSteps"/> override).
+        /// Runs one host frame (<see cref="FixedDelta"/>), admitting one step whenever the Engine's live gameplay rate is
+        /// positive (or an explicit <paramref name="admittedSteps"/> override).
         /// </summary>
         internal void Tick(uint? admittedSteps = null, params ProductInputEvent[] input)
         {
-            var time = engine.GameplayTime.Read();
-            uint steps;
-            if (admittedSteps.HasValue)
-                steps = admittedSteps.Value;
-            else if (advanceRemaining > 0 || time.Rate > 0)
-                steps = 1;
-            else
-                steps = 0;
-
-            uint beforeAdvance = advanceRemaining;
-            if (beforeAdvance > 0 && steps > 0)
-            {
-                advanceRemaining = beforeAdvance > steps ? beforeAdvance - steps : 0;
-                if (advanceRemaining == 0) engine.GameplayTime.SetRate(product.Time.Tuning.HeldRate);
-                else engine.GameplayTime.Advance(advanceRemaining * FixedDelta);
-            }
-
+            double rate = GameplayRate;
+            uint steps = admittedSteps ?? (rate > 0d ? 1u : 0u);
             ProductUpdateFacts facts = new(
                 ProductLifecycleState.Running,
                 1,
@@ -157,15 +198,11 @@ internal static class RidersHost
                 0,
                 FixedDelta,
                 true,
-                beforeAdvance > 0 ? 1d : time.Rate,
-                advanceRemaining,
+                rate,
+                0,
                 FixedDelta);
             product.Update(new ProductUpdate(facts, input));
             simulationStep += steps;
-
-            var after = engine.GameplayTime.Read();
-            if (after.AdvanceRemainingSteps > advanceRemaining)
-                advanceRemaining = after.AdvanceRemainingSteps;
         }
     }
 }

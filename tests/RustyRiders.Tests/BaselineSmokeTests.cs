@@ -72,19 +72,21 @@ public sealed class BaselineSmokeTests
             for (int i = 0; i < 10 && product.Walker.Airborne; i++) driver.Tick();
             Assert.False(product.Walker.Airborne);
             driver.Tick();
-            double startWorld = product.Time.WorldSeconds;
+            double startWorld = product.WorldSeconds;
 
             // Standing still while grounded holds the world frozen.
             for (int i = 0; i < 10; i++) driver.Tick();
             Assert.Equal(0d, driver.GameplayRate);
-            Assert.Equal(startWorld, product.Time.WorldSeconds);
+            Assert.Equal(startWorld, product.WorldSeconds);
 
             // Pressing T requests a wait advance and runs world time until finished, then holds again.
             driver.Tick(input: RidersHost.KeyDown(KeyboardControl.KeyT));
             driver.Tick(input: RidersHost.KeyUp(KeyboardControl.KeyT));
-            Assert.True(driver.AdvanceRemainingSteps > 0);
+            Assert.True(product.PlayTime.ByHand);
+            Assert.Equal(1d, driver.GameplayRate);
             for (int i = 0; i < 40; i++) driver.Tick();
-            Assert.True(product.Time.WorldSeconds > startWorld + 0.4);
+            Assert.True(product.WorldSeconds > startWorld + 0.4);
+            Assert.False(product.PlayTime.ByHand);
             Assert.Equal(0d, driver.GameplayRate);
         });
     }
