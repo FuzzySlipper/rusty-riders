@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Text.Json;
 using Rusty.Engine;
 using Rusty.Engine.Input;
 using RustyRiders.Game.Actions;
@@ -14,14 +13,17 @@ using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
 using RustyRiders.Game.Range;
 using RustyWorlds.Developing;
+using RustyWorlds.Moving;
 using RustyWorlds.Playing;
+using RustyWorlds.Time;
 
 namespace RustyRiders.Game.Run;
 
 /// <summary>
-/// Playing in a level: the player's vitals, inventory and combat, the level's enemies and pickups, the shared per-scene
-/// <see cref="CombatStrikes"/> pipeline, and the domain actions that operate on them. Composes those owners for each
-/// world step and each update; the run decides which level, at what depth and reward, and what a fall costs.
+/// Playing in a level: the player's vitals, Engine-backed inventory and combat, per-scene <see cref="WorldHandling"/>
+/// (<see cref="RustyWorlds.Handling"/> containers, pointing, use-key, search and hotbar), the level's enemies and
+/// pickups, and the shared per-scene <see cref="CombatStrikes"/> pipeline. Composes those owners for each world step
+/// and each update; the run decides which level, at what depth and reward, and what a fall costs.
 /// </summary>
 internal sealed class Play : IDisposable
 {
@@ -33,8 +35,12 @@ internal sealed class Play : IDisposable
     private readonly IEngineContext engine;
     private readonly Walker walker;
     private readonly MechanicsDefinition mechanics;
+    private PlayTime? playTime;
+    private Action<LevelScene, RiftPoint>? onRiftTravel;
+    private Func<RiftPoint, string>? describeRift;
     private LevelRoster? actors;
     private CombatStrikes? strikes;
+    private WorldHandling? handling;
     private RangeScene? range;
     private float useRemaining;
 
@@ -66,20 +72,29 @@ internal sealed class Play : IDisposable
     internal ItemCatalog Items { get; }
     internal LevelRoster? Actors => actors;
     internal CombatStrikes? Strikes => strikes;
+    internal WorldHandling? Handling => handling;
     internal bool Defeated => actors?.PlayerDefeated == true || Vitals.Defeated;
     internal MechanicsDefinition Mechanics => mechanics;
     internal MechanicsMessages MechanicsText => mechanics.Text;
-    /// <summary>Whether a timed non-weapon use (opening a cache or consuming an item) is under way.</summary>
-    internal bool Using => useRemaining > 0f;
-    /// <summary>Whether the player's hands are busy with either a weapon action or a timed item/cache use.</summary>
+    /// <summary>Whether a timed non-weapon use (taking a pickup or consuming an item) is under way.</summary>
+    internal bool Using => useRemaining > 0f || handling?.IsUsing == true;
+    /// <summary>Whether the player's hands are busy with either a weapon action or a timed item use.</summary>
     internal bool Busy => Combat.Busy || Using;
     /// <summary>The most recent refused gameplay action, if any.</summary>
     internal Refusal? LastRefusal { get; private set; }
 
+    /// <summary>Binds shared <see cref="PlayTime"/> and rift-travel callbacks once the product entry has constructed them.</summary>
+    internal void BindRun(PlayTime time, Action<LevelScene, RiftPoint> riftTravel, Func<RiftPoint, string> riftLabel)
+    {
+        playTime = time;
+        onRiftTravel = riftTravel;
+        describeRift = riftLabel;
+    }
+
     /// <summary>Records the latest refusal (or clears it on an accepted action).</summary>
     internal void RecordRefusal(Refusal? refusal) => LastRefusal = refusal;
 
-    /// <summary>Takes up a scene: disposes the previous per-level roster, builds a fresh one with one <see cref="CombatStrikes"/>, and populates level, range or gallery.</summary>
+    /// <summary>Takes up a scene: disposes the previous per-level roster and handling, builds fresh ones, and populates level, range or gallery.</summary>
     internal void Enter(IWalkScene scene, string tileset, int seed, int depth, float rewardMultiplier)
     {
         useRemaining = 0f;
@@ -106,6 +121,17 @@ internal sealed class Play : IDisposable
             (enemy, lungeStep, dt) => Enemies.MoveLungeStep(enemy, in lungeStep, dt));
         strikes.BindNoise((by, action, at) => Enemies.ReportCombatNoise(by, action, at));
 
+        handling = new WorldHandling(
+            actors,
+            Inventory,
+            Combat,
+            Pickups,
+            mechanics,
+            playTime ?? new PlayTime(),
+            (level, rift) => onRiftTravel?.Invoke(level, rift),
+            TriggerRangeButton,
+            Combat.Announce);
+
         Func<PlayerSenseCue> playerCue = () => new PlayerSenseCue(
             walker.Motion.ControlledVelocity,
             walker.Motion.Stance == CharacterStance.Crouched,
@@ -120,6 +146,7 @@ internal sealed class Play : IDisposable
             Enemies.Attach(actors, strikes, playerSenseCue: playerCue);
             Enemies.Enter(level, depth, seed);
             Pickups.Enter(level.Points.Caches, tileset, seed, rewardMultiplier);
+            handling.RegisterLevelRifts(level, rift => describeRift?.Invoke(rift) ?? "Enter rift");
         }
         else if (scene is RangeScene rangeScene)
         {
@@ -129,6 +156,7 @@ internal sealed class Play : IDisposable
             Enemies.EnterRange(rangeScene.Session, rangeScene.Definition.ToWanderArea(), seed, rangeScene.Atmosphere.ToLightDescriptors());
             rangeScene.SetTargetCount(Enemies.AliveCount);
             Pickups.Leave();
+            handling.RegisterRangeButtons(rangeScene);
             Combat.EquipAllAndRefill();
         }
         else
@@ -138,6 +166,7 @@ internal sealed class Play : IDisposable
             Enemies.Leave();
             Pickups.Leave();
         }
+        Look();
     }
 
     /// <summary>The player as they start a run: disposes the current per-level roster and returns vitals and kit to whole.</summary>
@@ -151,24 +180,23 @@ internal sealed class Play : IDisposable
         Combat.Reset();
     }
 
-    /// <summary>Whether a range console button, closed cache or ground pickup is currently in reach to use.</summary>
-    internal bool CanUseInWorld() =>
-        range?.UseButton(walker.Feet, walker.EyePosition, walker.Forward) is not null
-        || Pickups.Prompt(walker.Feet).Length > 0;
+    /// <summary>Updates crosshair pointing against the active scene's <see cref="RustyWorlds.Handling.Things"/>.</summary>
+    internal void Look() => handling?.Look(new Gaze(walker.EyePosition, walker.Forward));
 
-    /// <summary>Uses the focused range console button, or opens/takes the nearest cache or pickup within reach.</summary>
-    internal void UseInWorld()
+    /// <summary>Whether a pointed-at usable thing, supply cache, or ground pickup is currently in reach to use.</summary>
+    internal bool CanUseInWorld()
     {
-        if (range?.UseButton(walker.Feet, walker.EyePosition, walker.Forward) is { } button)
-        {
-            TriggerRangeButton(button);
-            return;
-        }
-        if (Pickups.Use(walker.Feet, Inventory) is { } taken)
-        {
-            Combat.Announce(taken.Notice);
-            BeginUse(taken.Seconds);
-        }
+        Look();
+        return handling?.CanUseInWorld(walker.Feet) == true;
+    }
+
+    /// <summary>Uses the pointed-at console button, cache, rift, or ground pickup through <see cref="RustyWorlds.Handling.UseKey"/> and <see cref="RustyWorlds.Handling.Pointing"/>.</summary>
+    internal Refusal? UseInWorld()
+    {
+        Look();
+        return handling is not null
+            ? handling.UseInWorld(walker.Feet)
+            : new Refusal(RefusalKind.TooFar, "Nothing in reach to use.");
     }
 
     /// <summary>Uses the ready consumable from the inventory and starts its world-time duration.</summary>
@@ -179,6 +207,18 @@ internal sealed class Play : IDisposable
             Combat.Announce(Template.Fill(Pickups.Text.Used, ("item", used.Name)));
             BeginUse(used.Consumable!.Seconds);
         }
+    }
+
+    /// <summary>Activates 1-based hotbar slot through <see cref="RustyWorlds.Hotbars.Hotbar"/> and <see cref="RustyWorlds.Playing.Actions"/>.</summary>
+    internal Refusal? PressHotbar(int slot) =>
+        handling is not null
+            ? handling.PressHotbar(slot)
+            : slot >= 1 && slot <= Inventory.Weapons.Count ? SelectWeaponSlot(slot - 1) : new Refusal(RefusalKind.AgainstTheRules, "No item in that slot.");
+
+    private Refusal? SelectWeaponSlot(int index)
+    {
+        Combat.Select(index);
+        return null;
     }
 
     /// <summary>Cycles the weapon in hand forward or backward through carried weapons.</summary>
@@ -198,46 +238,18 @@ internal sealed class Play : IDisposable
     }
 
     /// <summary>
-    /// The inventory screen's claims (intent <c>riders.inventory</c>, contract <c>riders.inventory.v1</c>): hold a carried
-    /// weapon in hand, wear spare armour, take off a worn piece, or use a consumable stack. They apply while running and
-    /// while paused alike; a claim that no longer fits the inventory does nothing. Returns whether anything changed.
+    /// Handles shared Worlds UI intents (<c>worlds.pack</c> and <c>worlds.hotbar</c>), routing equip, wear, take-off,
+    /// consume, drop, cache looting and hotbar arrangement through <see cref="RustyWorlds.Playing.Actions"/>.
     /// </summary>
-    internal bool HandleIntents(ReadOnlySpan<ProductInputEvent> intents)
-    {
-        bool changed = false;
-        foreach (ProductInputEvent input in intents)
-        {
-            if (input.Kind is not (InputEventKind.DirectProductPayload or InputEventKind.MappedProductPayload)
-                || !input.Intent.Span.SequenceEqual("riders.inventory"u8) || !input.PayloadContract.Span.SequenceEqual("riders.inventory.v1"u8)) continue;
-            try
-            {
-                using JsonDocument payload = JsonDocument.Parse(input.PayloadData);
-                JsonElement root = payload.RootElement;
-                if (!root.TryGetProperty("action", out JsonElement action) || !root.TryGetProperty("index", out JsonElement at)
-                    || !at.TryGetInt32(out int index)) continue;
-                switch (action.GetString())
-                {
-                    case "hold": Combat.Select(index); changed = true; break;
-                    case "wear": changed |= Inventory.Wear(index); break;
-                    case "takeOff": changed |= Inventory.TakeOff(index); break;
-                    case "use" when Inventory.UseAt(mechanics, index) is { } used:
-                        Combat.Announce(Template.Fill(Pickups.Text.Used, ("item", used.Name)));
-                        BeginUse(used.Consumable!.Seconds);
-                        changed = true;
-                        break;
-                }
-            }
-            catch (JsonException)
-            {
-                // A malformed claim changes nothing.
-            }
-        }
-        return changed;
-    }
+    internal bool HandleUiIntents(ReadOnlySpan<ProductInputEvent> intents) =>
+        handling?.HandleUiIntents(intents) == true;
 
     /// <summary>What the E use key would activate right now, for the HUD prompt.</summary>
-    internal string Prompt(Vector3 feet, Vector3 eye, Vector3 forward) =>
-        range?.Prompt(feet, eye, forward) is { Length: > 0 } buttonPrompt ? buttonPrompt : Pickups.Prompt(feet);
+    internal string Prompt(Vector3 feet, Vector3 eye, Vector3 forward)
+    {
+        handling?.Look(new Gaze(eye, forward));
+        return handling?.Prompt(feet) ?? Pickups.Prompt(feet);
+    }
 
     /// <summary>Triggers a combat range console button action and announces its authored notice.</summary>
     internal string TriggerRangeButton(RangeButtonDefinition button)
@@ -286,7 +298,7 @@ internal sealed class Play : IDisposable
         return notice;
     }
 
-    /// <summary>One world step: awake effects, <see cref="RustyWorlds.Holding.HeldHands"/>, enemy decisions, unified <see cref="CombatStrikes"/> step, single player character &amp; <see cref="RustyWorlds.Holding.BodyMotion"/> step, buffered blow cues, range physics, and roster settle. Returns whether the player fell.</summary>
+    /// <summary>One world step: awake effects, <see cref="RustyWorlds.Holding.HeldHands"/>, handling uses, enemy decisions, unified <see cref="CombatStrikes"/> step, single player character &amp; <see cref="RustyWorlds.Holding.BodyMotion"/> step, buffered blow cues, range physics, and roster settle. Returns whether the player fell.</summary>
     internal bool Step(float seconds, FpsInputFrame frame, bool jump)
     {
         using Timing timed = stepPart.Time();
@@ -306,9 +318,8 @@ internal sealed class Play : IDisposable
             Vitals.Step(seconds);
         }
 
-        // Step HeldHands before Strikes so active Doing phases bound lowering and reload work. Buffer resolved BlowCues
-        // until after the single Walker.Step below so combat shoves combine into one character physics step (preserving
-        // landings and single gravity) while freshly triggered impact hitstop takes effect untouched on PlayTime.Rate.
+        handling?.StepWorld(seconds);
+
         Combat.BeginStepCues();
         try
         {
@@ -345,6 +356,7 @@ internal sealed class Play : IDisposable
     {
         foreach (Enemy fallen in Enemies.TakeFallen()) Pickups.Drop(fallen.Feet);
         if (Pickups.WalkOver(walker.Feet, Inventory) is { } took) Combat.Announce(took);
+        Look();
     }
 
     internal IEnumerable<AppearanceFact> Facts() => [.. Pickups.Facts(), .. Enemies.Facts(), .. Combat.Facts()];
@@ -359,6 +371,8 @@ internal sealed class Play : IDisposable
 
     private void DisposeActors()
     {
+        handling?.Dispose();
+        handling = null;
         walker.BindActors(null);
         Combat.Detach();
         Enemies.Leave();

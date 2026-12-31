@@ -46,6 +46,14 @@ internal sealed class LevelBuild : IDisposable
     internal LevelSettings Settings { get; }
     /// <summary>The seed being built: the one asked for, or a later one when that level was rejected.</summary>
     internal int Seed { get; private set; }
+    /// <summary>Current background-build phase label for <see cref="RustyWorlds.Loading.LoadingScreen"/>.</summary>
+    internal string PhaseLabel => job is not null ? "Shaping rooms and corridors"
+        : scene is not null && !settled ? "Building navigation and points"
+        : "Preparing level geometry";
+    /// <summary>Approximate completion share (0..1) of the background build for <see cref="RustyWorlds.Loading.LoadingScreen"/>.</summary>
+    internal double Progress => job is not null ? 0.25
+        : scene is not null && !settled ? 0.55
+        : 0.85;
 
     /// <summary>What the build cost (load-cost evidence): its seconds, attempts and updates, and the most it took of one.</summary>
     internal string Report => FormattableString.Invariant(

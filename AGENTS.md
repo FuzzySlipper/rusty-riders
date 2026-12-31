@@ -134,7 +134,7 @@ registry, rule engine or plugin system.
   parse but are wrong fail through `Authored.Require` (and its helpers) naming
   the file and field. No silent defaults. Generated files from other tools
   (asset-pipeline placements) may ignore unknown members.
-- **No gameplay prose in C# or JS.** Names, prompts, notices, refusal reasons
+- **No gameplay prose in C# or TS.** Names, prompts, notices, refusal reasons
   and labels belong in their domain's content as templates (`Content/Template`)
   filled from definition values. Code composes text; it does not author it. A
   screen's fixed chrome and developer output may live in its markup or code.
@@ -147,7 +147,7 @@ registry, rule engine or plugin system.
   HUD facts and saved fields each have one declaration that every consumer
   (C# input, HUD, UI, playtest actions) reads.
 - **Size signals prompt a split.** A C# owner growing past roughly 300 lines,
-  a method interleaving several domains, a JS module holding more than one
+  a method interleaving several domains, a TS module holding more than one
   screen, or a JSON file spanning several domains is the cue to divide it
   before extending. These are prompts to look, not gates.
 

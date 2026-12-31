@@ -1,41 +1,59 @@
 # DOM companion
 
-`src/ui/main.js` exports `mountProductUi`. It composes the in-view HUD and the screens, and handles focus and
-pausing. It holds no game state: everything it draws comes from the one projection C# publishes each update
-(stream `rusty-riders`, contract `rusty.riders.hud`, written by `Ui/Hud.cs`). Every change the player makes on a
-screen is a claim to a C# owner. The product project selects this directory and module for SDK staging.
+`src/ui/main.ts` exports `mountProductUi` and compiles with TypeScript (`src/ui/tsconfig.json`, built via
+`RustyEngineProductUiSourceRoot` / `RustyEngineProductUiBuildCommand` in `src/RustyRiders.Game/RustyRiders.Game.csproj`)
+into `obj/ui/main.js` for SDK staging. Shared Rusty Worlds UI modules (`worlds-*.ts`) and Engine UI type definitions
+are copied into the ignored `src/ui/worlds/` and `src/ui/engine-types/` directories during build.
+
+It holds no game state: everything it draws comes from the single projection C# publishes each update (stream
+`rusty-riders`, contract `rusty.riders.hud`, written by `Ui/Hud.cs` via Engine `UiValueBuilder` and
+`UiProjectionPublisher`). Every change the player makes on a screen is a semantic intent claim to a C# owner (or to the
+Engine's own Options menu).
 
 ## Modules
 
 | Module | Owns |
 | --- | --- |
-| `main.js` | Composition, main/pause menu and overlay screen presentation (`facts.menu.open`, `facts.screen`), cursor/interaction focus and developer console keys (`` ` `` / `F2`); registers the title font from the facts |
-| `menu-screen.js` | Main and pause menu: Play/Resume/Restart Rift Run plus Debug & Test options (Combat Range, Art Gallery, FP arm rig selector, Developer Console) |
-| `developer.js` | Engine developer shell (Console, Workbench, Main/Off grip views, Scene, Metrics) opened on `` ` `` or `F2` |
-| `hud.js` | The in-view HUD: vitals, hands, the chase banner, the world-time ring, notice, prompt, action, rift label, run summary, the developer block with the controls |
-| `inventory-screen.js` | Weapons (click for the main hand, right-click for the off hand), worn armour (click to take off), carried stacks (click to use or wear) |
-| `sheet-screen.js` | Attributes, derived stats with what they are made of, resistances by damage kind |
-| `art.js` | URLs of the old game's UI art and icons |
-| `pause.js` | The pause request flow (from rusty-hotel) |
-| `riders.css` | The look: the functional layer from its tokens, and where each ornament is pinned |
+| `main.ts` | Composition, interaction/cursor focus, Alagard title font registration, `worlds-escape` layering ahead of Engine `addOptionsMenu` (with `"Main Menu"` button), shared Worlds overlays (`worlds-pack`, `worlds-hotbar`, `worlds-loading`, `worlds-developer`), and developer shell toggle keys (`` ` `` / `F2`) |
+| `facts.ts` | Typed projection contract (`RidersFacts`, `HudHand`, `HudHotbarSlot`, `SheetFacts`, `MenuFacts`, plus shared `PackFacts`, `HotbarFacts`, `LoadingFacts`) |
+| `menu-screen.ts` | Main / resumable title menu: Play / Resume / Restart Rift Run, **Options** (opens Engine `addOptionsMenu`), Combat Range, Art Gallery, FP arm rig selector, and Developer Menu |
+| `hud.ts` | In-view HUD: vitals, skull-socket active hand and ready consumable, numbered `.strip` hotbar, chase banner, world-time ring, notice, prompt, action progress, rift label, run summary, and compact top-left developer block |
+| `sheet-screen.ts` | Character sheet: attributes, derived stats with contributor breakdowns, and resistances by damage kind |
+| `art.ts` | URLs of Rift Riders' own UI art and icons (`./art/icons/<name>.png`) |
+| `riders.css` | The look: the functional layer from its tokens (`--u`), pinned ornaments, and Rift Riders styling over `.worlds-pack`, `.worlds-hotbar`, `.worlds-loading`, and `.worlds-developer` |
 
-Menu, inventory and character sheet open/close are owned in C# through Engine `PlayerControls` (`RidersControls` /
-`RidersActions`) and registered with `PlayTime.Screen(..., Behind.Held)`. The DOM companion observes `facts.menu.open`
-and `facts.screen` (`"inventory"`, `"sheet"`, or `""`) and unlocks the cursor while keeping gameplay key/gamepad
-delivery alive for overlay screens. Claims still reach C# while paused (`HandlePausedIntents`).
+Shared modules mounted from `RustyWorlds` (`src/ui/worlds/`, ignored build copy) and `Rusty.Engine`:
+- `worlds-pack` (`PackPage` / `Search` / `Gear` / `Wearing`): carried pack grid, worn armour slots (`Body`, `Accessory 1`, `Accessory 2`), two-sided supply-cache looting, filters, sorting, and drag-and-drop onto the hotbar tray.
+- `worlds-hotbar` (`HotbarPage` / `Arranging`): compact tray visible alongside the pack and full arrangement mode (`U`).
+- `worlds-loading` (`LoadingPage` / `LoadingScreen`): background level-build progress overlay (next seed, rift travel, rebuild).
+- `worlds-developer` (`MenuDebugModule` + Engine `mountDeveloperShell`): live-debug tabs (`Level`, `Combat range`, `Chase & combat`, `Time`, `Overlays`, `People`, `Blows`, `Follow`, `Jump`, `Slow`), `Console`, `Workbench` (`HeldWorkbench`), `Main grip` / `Off grip` views, `Scene`, and `Metrics`; resets `riders.dev.motion.off` on close.
+- `worlds-escape` + `@rusty-engine/options-menu` (`addOptionsMenu`): `Esc` / controller Back steps back topmost overlays one layer at a time (`worlds-developer` -> `worlds-hotbar` -> `worlds-pack` -> character sheet -> resumable menu) and opens the Engine Options menu (Controls/Rebinding, Look/FOV/Sensitivity/Camera Motion, Interface/UI Scale) when no overlay is open.
+
+Retired in `#13285`: `pause.js`, `developer.js`, `inventory-screen.js`, `Ui/InventoryFacts.cs`, `Ui/UiValueWriter.cs`, and the `riders.inventory.v1` intent.
+
+Menu, pack, hotbar arrangement, and character sheet open/close are owned in C# through Engine `PlayerControls`
+(`RidersControls` / `RidersActions`) and registered with `PlayTime.Screen(..., Behind.Held)`. The DOM companion keeps
+`interactionMode = 'gameplay'` with `cursorMode = 'unlocked'` while pack, hotbar, or character sheet overlays are open
+so both pointer interaction and keyboard/gamepad `ScreenSet` navigation work together.
 
 ## Facts and intents
 
-- **Facts** are one structured value (`Ui/UiValueWriter.cs`):
+- **Facts** are written directly with Engine `UiValueBuilder` (`Ui/Hud.cs` and `Ui/SheetFacts.cs`):
   - flat text (status, time, chase, notice, prompt, depth, bank, summary);
   - numbers (health and its maximum, action progress);
-  - arrays (tracks, effects, hands);
-  - objects (`inventory`, `sheet`).
+  - arrays (`tracks`, `effects`, `hands`, `hotbarStrip`);
+  - objects (`menu`, `sheet`, `pack`, `filling`, `loading`).
   - Item and damage-kind icons are names from content (`icon` in `content/items/items.json` and
-    `content/mechanics/damage.json`); the UI turns a name into `art/icons/<name>.png`.
-- **Intents.** Declared in the project as `RustyEngineProductInputIntent`; an undeclared intent is dropped by the host:
-  - `riders.inventory` (`riders.inventory.v1`): `{ action, index }` with `action` one of `hold`, `wear`, `takeOff` or `use` (`Run/Play.HandleIntents`).
-  - `riders.menu` (`riders.menu.v1`): `{ action, rig? }` with `action` one of `play`, `resume`, `restart`, `range`, `gallery`, `armRig`, `openMenu`, `openInventory`, `openSheet`, `toggleInventory`, `toggleSheet`, `closeScreen` or `quit` (`RustyRidersProduct.HandleMenuIntents`).
+    `content/mechanics/damage.json`). The HUD and character sheet resolve `art/icons/<name>.png`; `PackPage` and
+    `HotbarPage` resolve `content/ui/icons/<name>.png` (`RustyEngineProductUiContent` via `Pictures.AddressOf`).
+- **Intents.** Declared in `src/RustyRiders.Game/RustyRiders.Game.csproj` as `RustyEngineProductInputIntent`; an
+  undeclared intent is dropped by the host:
+  - `riders.menu` (`riders.menu.v1`): `{ action, rig? }` with `action` one of `play`, `resume`, `restart`, `range`,
+    `gallery`, `armRig`, `openMenu`, `openInventory`, `openSheet`, `toggleInventory`, `toggleSheet`, `closeScreen`, or
+    `quit` (`RustyRidersProduct.HandleMenuIntents`).
+  - `worlds.pack` (`worlds.pack.v1`): pack, equipment, and two-sided cache actions (`WorldHandling.HandlePack`).
+  - `worlds.hotbar` (`worlds.hotbar.v1`): hotbar arrangement actions (`WorldHandling.HandleHotbar`).
+  - `worlds.loading` (`worlds.loading.v1`): loading-screen acknowledgement (`Scenes.HandleLoading`).
 
 ## Look: function first, ornaments on top
 
@@ -68,7 +86,8 @@ wider than 2:1, so ultrawide screens keep it in view. It was checked at 16:9, 21
 
 ### Art
 
-`authoring/tools/old-game/import-ui-art.py` cuts the old Rift Riders UI sprites into `src/ui/art/`:
+`authoring/tools/old-game/import-ui-art.py` cuts the old Rift Riders UI sprites into `src/ui/art/` (and item/damage
+icons are mirrored in `content/ui/icons/` for `RustyWorlds` `Pictures`):
 - the ornaments above, each exported at twice its display size at `--u: 1px`, so it stays sharp up to the largest step;
 - rails and the fill, taken from a flat run of the art and cross-faded over their ends so they repeat without a seam;
 - icons (equipment, items, junk and damage kinds), at 128 px.
@@ -84,8 +103,8 @@ frame.
 
 Fonts are not UI-root files: the host refuses font files there. The title face (Alagard, the old game's pixel
 fantasy font) is `content/ui/alagard.ttf`, granted by `Ui/UiFonts.cs` through `Ui.OpenFont`. Its URL arrives as
-`titleFont` in the facts, and `main.js` registers it with `FontFace`.
+`titleFont` in the facts, and `main.ts` registers it with `FontFace`.
 
-Keep only browser assets in `src/ui/`. Keep this lane to DOM presentation, accessibility and semantic actions.
-Game state lives in C#; input delivery, projection transport, the canvas and rendering belong to the Engine. Dispose
-event listeners and subscriptions when the host unmounts the UI.
+Keep only browser assets and TypeScript sources in `src/ui/`. Keep this lane to DOM presentation, accessibility and
+semantic actions. Game state lives in C#; input delivery, projection transport, the canvas and rendering belong to the
+Engine. Dispose event listeners and subscriptions when the host unmounts the UI.

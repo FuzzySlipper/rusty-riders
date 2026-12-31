@@ -397,8 +397,11 @@ public sealed class TimeAndControlsTests
             Assert.True(product.WorldSeconds > beforeCycle);
             Assert.Equal(0d, driver.GameplayRate);
 
-            // Existing riders.inventory.v1 intents still work and finish raising through HeldHands.
-            driver.Tick(input: RidersHost.InventoryIntent("hold", 1));
+            // PackPage (worlds.pack.v1) routes weapon selection through Playing.Actions and finishes raising through HeldHands.
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyI), RidersHost.KeyUp(KeyboardControl.KeyI)]);
+            string bladeKey = product.Play.Handling!.Search.Mine.Places[1]!.Value.Lot.Key;
+            driver.Tick(input: RidersHost.PackIntent($"{{\"act\":\"use\",\"own\":true,\"place\":1,\"key\":\"{bladeKey}\",\"verb\":\"hold\",\"words\":\"Hold\"}}"));
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyI), RidersHost.KeyUp(KeyboardControl.KeyI)]);
             Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
             WaitForSwap(driver, product);
 
@@ -589,8 +592,9 @@ public sealed class TimeAndControlsTests
             Assert.Equal(0d, driver.GameplayRate);
 
             double worldFrozenInInventory = product.WorldSeconds;
-            // v1 inventory intent still works while inventory holds the world.
-            driver.Tick(input: RidersHost.InventoryIntent("hold", 1));
+            // PackPage (worlds.pack.v1) intent routes weapon selection through Playing.Actions while pack holds the world.
+            string bladeKey = product.Play.Handling!.Search.Mine.Places[1]!.Value.Lot.Key;
+            driver.Tick(input: RidersHost.PackIntent($"{{\"act\":\"use\",\"own\":true,\"place\":1,\"key\":\"{bladeKey}\",\"verb\":\"hold\",\"words\":\"Hold\"}}"));
             Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
             Assert.Equal(worldFrozenInInventory, product.WorldSeconds);
             Assert.Equal(0d, driver.GameplayRate);

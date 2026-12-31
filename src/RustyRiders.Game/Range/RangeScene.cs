@@ -56,6 +56,7 @@ internal sealed class RangeScene : IWalkScene
     internal RangeDefinition Definition { get; }
     internal AtmosphereDefinition Atmosphere => Definition.Atmosphere;
     internal PhysicsProps Props { get; }
+    internal IReadOnlyList<(RangeButtonDefinition Definition, Vector3 Position)> Buttons => [.. buttons.Select(b => (b.Definition, b.Position))];
     public SpatialSession Session { get; }
     public Vector3 SpawnFeet => Authored.Vector(Definition.Spawn);
     public float SpawnYawDegrees => Definition.SpawnYawDegrees;
@@ -93,6 +94,17 @@ internal sealed class RangeScene : IWalkScene
         if (FocusedButton(feet, eye, forward) is not { } button) return null;
         button.PressLeft = ButtonPressDuration;
         return button.Definition;
+    }
+
+    /// <summary>Triggers the physical button depression animation for a console button activated via <see cref="RustyWorlds.Handling.Things"/>.</summary>
+    internal void PressButtonVisual(string buttonId)
+    {
+        foreach (RangeButton button in buttons)
+            if (button.Definition.Id == buttonId)
+            {
+                button.PressLeft = ButtonPressDuration;
+                break;
+            }
     }
 
     public IEnumerable<AppearanceFact> Facts

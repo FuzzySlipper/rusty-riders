@@ -733,13 +733,14 @@ public sealed class MovingAndRecoveryTests
             float resumedNormalDist = Vector3.Distance(afterSprintEyes, walker.FlyingView.Eyes);
             Assert.InRange(resumedNormalDist, tuning.FlySpeed * 0.5f * 0.9f, tuning.FlySpeed * 0.5f * 1.1f);
 
-            // Verify Hud.Create uses observer ViewPosition & DisplayLocation while flying.
+            // Verify Hud.Write uses observer ViewPosition & DisplayLocation while flying.
             PreparationJobs jobs = new();
             using RustyRidersProduct product = new(engine, jobs);
             using UiFonts fonts = new(engine);
-            UiValue hudValue = Hud.Create(scene, walker, product.PlayTime, 0d, product.Play, product.Run, fonts,
+            UiValueBuilder values = new();
+            _ = Hud.Write(values, scene, null, walker, product.PlayTime, 0d, product.Play, product.Run, fonts,
                 new MenuFacts(false, true, "gallery", false));
-            string hudText = System.Text.Encoding.UTF8.GetString(hudValue.Utf8.Span);
+            string hudText = System.Text.Encoding.UTF8.GetString(values.Utf8);
             Assert.Contains("North Exhibit", hudText, StringComparison.Ordinal);
             Assert.Contains(FormattableString.Invariant($"flying · {walker.FlyingView.Eyes.X:0.0}, {walker.FlyingView.Eyes.Y:0.0}, {walker.FlyingView.Eyes.Z:0.0}"), hudText, StringComparison.Ordinal);
         });

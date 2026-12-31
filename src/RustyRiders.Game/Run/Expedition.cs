@@ -72,7 +72,7 @@ internal sealed class Expedition : IDisposable
         }
         Random random = new(unchecked(scenes.Seed * 31 + rift.Index + 1));
         Depth++;
-        scenes.Travel(world.Tileset, from.TravelLayouts[random.Next(from.TravelLayouts.Length)], random.Next());
+        scenes.Travel(world.Tileset, from.TravelLayouts[random.Next(from.TravelLayouts.Length)], random.Next(), $"Entering {world.Name}");
     }
 
     /// <summary>The player fell: the run ends and its haul is lost.</summary>
@@ -81,15 +81,18 @@ internal sealed class Expedition : IDisposable
     /// <summary>The player moved: the summary of the last run gives way to play.</summary>
     internal void Dismiss() => Summary = "";
 
+    /// <summary>The label for one specific rift (used by HUD exhibit text and <see cref="RustyWorlds.Handling.Things"/> prompt).</summary>
+    internal string DescribeRift(RiftPoint rift) =>
+        rift.Destination is { } world
+            ? Template.Fill(text.Rift, ("world", world.Name), ("depth", Depth + 1))
+            : Template.Fill(text.ReturnRift, ("haul", play.Inventory.Haul));
+
     /// <summary>The depth line, the bank, and the label of a rift the player stands near.</summary>
     internal (string Depth, string Bank, string? Rift) Hud(Vector3 position)
     {
         string depth = Template.Fill(text.Depth, ("depth", Depth), ("multiplier", RewardMultiplier));
         string bank = Template.Fill(text.Banked, ("total", Bank.Banked));
-        string? rift = scenes.Level?.RiftNear(position) is { } near
-            ? near.Destination is { } world ? Template.Fill(text.Rift, ("world", world.Name), ("depth", Depth + 1))
-                : Template.Fill(text.ReturnRift, ("haul", play.Inventory.Haul))
-            : null;
+        string? rift = scenes.Level?.RiftNear(position) is { } near ? DescribeRift(near) : null;
         return (depth, bank, rift);
     }
 
@@ -106,7 +109,7 @@ internal sealed class Expedition : IDisposable
         Run++;
         Depth = 0;
         play.ResetPlayer();
-        scenes.Travel(startTileset, startLayout, unchecked(startSeed + Run * tuning.SeedStride));
+        scenes.Travel(startTileset, startLayout, unchecked(startSeed + Run * tuning.SeedStride), "Entering the rift");
     }
 }
 

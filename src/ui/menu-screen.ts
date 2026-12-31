@@ -1,10 +1,32 @@
+import type { RidersFacts } from './facts.js';
+
+export interface MenuClaimPayload {
+  readonly action: string;
+  readonly rig?: string;
+}
+
+export interface MenuScreenCallbacks {
+  readonly claim: (data: MenuClaimPayload) => void;
+  readonly onEnterPlay: () => void;
+  readonly onOpenOptions: () => void;
+  readonly onOpenDeveloper: () => void;
+}
+
+export interface MountedMenuScreen {
+  readonly element: HTMLElement;
+  draw(facts: RidersFacts): void;
+  focusPrimary(): void;
+}
+
 /**
- * Main and pause menu: shown on load so the player is not dropped straight into play, and reopened with Esc.
- * Offers Rift Run entry/resume plus debug & test destinations (Combat Range, Art Gallery, FP arm rig selector,
- * and the Developer Console). Holds no game state; every button claims `riders.menu` (`riders.menu.v1`) or opens
- * the developer shell.
+ * Main and pause menu: shown on load so the player is not dropped straight into play, and reachable from the Engine
+ * Options menu or Escape when appropriate. Offers Rift Run entry/resume, Engine Options (controls, look, interface),
+ * plus Debug & Test destinations (Combat Range, Art Gallery, FP arm rig selector, and Developer Menu).
  */
-export function mountMenuScreen(document, { claim, onEnterPlay, onOpenDeveloper }) {
+export function mountMenuScreen(
+  document: Document,
+  { claim, onEnterPlay, onOpenOptions, onOpenDeveloper }: MenuScreenCallbacks,
+): MountedMenuScreen {
   const element = document.createElement('section');
   element.className = 'screen panel menu-screen';
   element.setAttribute('role', 'dialog');
@@ -18,6 +40,7 @@ export function mountMenuScreen(document, { claim, onEnterPlay, onOpenDeveloper 
         <button type="button" class="menu-btn primary" data-action="resume" hidden>Resume</button>
         <button type="button" class="menu-btn primary" data-action="play">Play Rift Run</button>
         <button type="button" class="menu-btn" data-action="restart" hidden>Restart Run</button>
+        <button type="button" class="menu-btn" data-options>Options <small>controls, look, FOV &amp; UI scale</small></button>
       </nav>
       <h3>Debug &amp; Test</h3>
       <div class="menu-debug">
@@ -27,26 +50,27 @@ export function mountMenuScreen(document, { claim, onEnterPlay, onOpenDeveloper 
           <span>FP Arm Rig</span>
           <select data-arm-rig></select>
         </label>
-        <button type="button" class="menu-btn" data-developer>Developer Console <kbd>\`</kbd></button>
+        <button type="button" class="menu-btn" data-developer>Developer Menu <kbd>\`</kbd></button>
       </div>
       <div class="menu-footer-actions">
         <button type="button" class="menu-btn quiet" data-action="quit" hidden>Quit</button>
       </div>
-      <footer data-menu-hint><kbd>\`</kbd> or <kbd>F2</kbd> developer console · <kbd>Esc</kbd> menu in play</footer>
+      <footer data-menu-hint><kbd>\`</kbd> or <kbd>F2</kbd> developer menu · <kbd>Esc</kbd> options in play</footer>
     </div>`;
 
-  const status = element.querySelector('[data-menu-status]');
-  const resumeBtn = element.querySelector('[data-action="resume"]');
-  const playBtn = element.querySelector('[data-action="play"]');
-  const restartBtn = element.querySelector('[data-action="restart"]');
-  const rangeBtn = element.querySelector('[data-action="range"]');
-  const galleryBtn = element.querySelector('[data-action="gallery"]');
-  const quitBtn = element.querySelector('[data-action="quit"]');
-  const devBtn = element.querySelector('[data-developer]');
-  const rigSelect = element.querySelector('[data-arm-rig]');
-  const hint = element.querySelector('[data-menu-hint]');
+  const status = element.querySelector<HTMLElement>('[data-menu-status]')!;
+  const resumeBtn = element.querySelector<HTMLButtonElement>('[data-action="resume"]')!;
+  const playBtn = element.querySelector<HTMLButtonElement>('[data-action="play"]')!;
+  const restartBtn = element.querySelector<HTMLButtonElement>('[data-action="restart"]')!;
+  const optionsBtn = element.querySelector<HTMLButtonElement>('[data-options]')!;
+  const rangeBtn = element.querySelector<HTMLButtonElement>('[data-action="range"]')!;
+  const galleryBtn = element.querySelector<HTMLButtonElement>('[data-action="gallery"]')!;
+  const quitBtn = element.querySelector<HTMLButtonElement>('[data-action="quit"]')!;
+  const devBtn = element.querySelector<HTMLButtonElement>('[data-developer]')!;
+  const rigSelect = element.querySelector<HTMLSelectElement>('[data-arm-rig]')!;
+  const hint = element.querySelector<HTMLElement>('[data-menu-hint]')!;
 
-  const enterAction = action => {
+  const enterAction = (action: string): void => {
     claim({ action });
     onEnterPlay();
   };
@@ -54,6 +78,7 @@ export function mountMenuScreen(document, { claim, onEnterPlay, onOpenDeveloper 
   resumeBtn.addEventListener('click', () => enterAction('resume'));
   playBtn.addEventListener('click', () => enterAction('play'));
   restartBtn.addEventListener('click', () => enterAction('restart'));
+  optionsBtn.addEventListener('click', () => onOpenOptions());
   rangeBtn.addEventListener('click', () => enterAction('range'));
   galleryBtn.addEventListener('click', () => enterAction('gallery'));
   quitBtn.addEventListener('click', () => claim({ action: 'quit' }));
@@ -64,8 +89,8 @@ export function mountMenuScreen(document, { claim, onEnterPlay, onOpenDeveloper 
 
   let knownRigs = '';
 
-  function draw(facts) {
-    const menu = facts?.menu;
+  function draw(facts: RidersFacts): void {
+    const menu = facts.menu;
     if (!menu) return;
     const resumable = menu.resumable === true;
     const scene = menu.scene ?? 'level';
@@ -93,7 +118,7 @@ export function mountMenuScreen(document, { claim, onEnterPlay, onOpenDeveloper 
     const rigKey = rigs.join(',');
     if (rigKey !== knownRigs) {
       knownRigs = rigKey;
-      rigSelect.replaceChildren(...rigs.map(id => {
+      rigSelect.replaceChildren(...rigs.map((id) => {
         const opt = document.createElement('option');
         opt.value = id;
         opt.textContent = id;
@@ -103,8 +128,8 @@ export function mountMenuScreen(document, { claim, onEnterPlay, onOpenDeveloper 
     if (menu.armRig && rigSelect.value !== menu.armRig) rigSelect.value = menu.armRig;
 
     hint.innerHTML = resumable
-      ? '<kbd>Esc</kbd> resume · <kbd>`</kbd> or <kbd>F2</kbd> developer console'
-      : '<kbd>`</kbd> or <kbd>F2</kbd> developer console · <kbd>Esc</kbd> menu in play';
+      ? '<kbd>Esc</kbd> resume · <kbd>`</kbd> or <kbd>F2</kbd> developer menu'
+      : '<kbd>`</kbd> or <kbd>F2</kbd> developer menu · <kbd>Esc</kbd> options in play';
   }
 
   return {

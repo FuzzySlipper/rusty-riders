@@ -12,13 +12,15 @@ using RustyRiders.Game.Time;
 using RustyRiders.Game.Ui;
 using RustyWorlds.Developing;
 using RustyWorlds.Moving;
+using RustyWorlds.Presentation;
 using RustyWorlds.Time;
 
 namespace RustyRiders.Game;
 
 /// <summary>
 /// The product entry: lifecycle, and each update's composition of the walker's controls, gameplay actions, the scenes,
-/// play in the current level, waiting-world <see cref="PlayTime"/> and what is published.
+/// play in the current level, waiting-world <see cref="PlayTime"/>, shared <see cref="RustyWorlds.Presentation"/> pages,
+/// and what is published.
 /// </summary>
 public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSource
 {
@@ -38,6 +40,8 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private readonly RidersActions input;
     private readonly RidersDeveloper developer;
     private readonly UiStream hud;
+    private readonly UiProjectionPublisher projection;
+    private readonly UiValueBuilder uiValues = new();
     private readonly UiFonts fonts;
     private double worldSeconds;
     private float moveMagnitude;
@@ -45,7 +49,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private bool started;
     private bool paused;
     private bool inMenu = true;
-    private ActiveScreen openScreen = ActiveScreen.None;
+    private bool sheetOpen;
     private bool hasPlayed;
     private bool disposed;
     private bool restarted;
@@ -64,6 +68,8 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         run = new Expedition(engine, scenes, play, walker);
         timeTuning = TimeTuning.Load(engine);
         playTime = new PlayTime { Waits = scenes.CombatActive && !walker.Flying };
+        play.BindRun(playTime, OnRiftTravel, run.DescribeRift);
+        scenes.OnEntered(EnterScene);
         RegisterPlayTime();
         developer = new RidersDeveloper(engine, scenes, walker, play, playTime, () => worldSeconds, Publish);
         input = new RidersActions(
@@ -78,14 +84,16 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             EnterScene,
             BeginBuildHold,
             ToggleMenuOrCloseScreen,
-            () => ToggleOverlayScreen(ActiveScreen.Inventory),
-            () => ToggleOverlayScreen(ActiveScreen.Sheet),
-            () => openScreen != ActiveScreen.None || !inMenu || hasPlayed,
+            ToggleInventoryScreen,
+            ToggleHotbarScreen,
+            ToggleSheetScreen,
+            () => OpenScreen != ActiveScreen.None || !inMenu || hasPlayed,
             () => !inMenu);
         SyncControlFocus();
         EnterScene();
         engine.GameplayTime.SetRate(playTime.Rate); // opt in: every observation now updates
         hud = engine.Ui.OpenStream(new UiStreamRequest(UiStreamId, UiContract));
+        projection = new UiProjectionPublisher(engine.Ui, hud);
         fonts = new UiFonts(engine);
     }
 
@@ -99,10 +107,17 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     internal RidersDeveloper Developer => developer;
     internal double WorldSeconds => worldSeconds;
     internal bool InMenu => inMenu;
-    internal ActiveScreen OpenScreen => openScreen;
-    internal string OpenScreenId => openScreen switch
+
+    internal ActiveScreen OpenScreen =>
+        play.Handling?.HotbarOpen == true ? ActiveScreen.Hotbar
+        : play.Handling?.PackOpen == true ? ActiveScreen.Inventory
+        : sheetOpen ? ActiveScreen.Sheet
+        : ActiveScreen.None;
+
+    internal string OpenScreenId => OpenScreen switch
     {
         ActiveScreen.Inventory => "inventory",
+        ActiveScreen.Hotbar => "hotbar",
         ActiveScreen.Sheet => "sheet",
         _ => "",
     };
@@ -123,33 +138,43 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         if (!started || paused || disposed) return ProductUpdateResult.None;
         using Timings.Update timed = developer.BeginUpdate(update.Facts);
         ReloadHeld(update.ContentChanges);
-        if (scenes.Advance())
-        {
-            // A level built in the background is drawn: play moves into it cleanly with no keys held from the build hold.
-            EnterScene();
-            engine.GameplayTime.SetRate(playTime.Rate);
-            Publish();
-            return ProductUpdateResult.None;
-        }
 
         float hostSeconds = (float)update.Facts.HostElapsedSeconds;
-        bool wasInOverlay = inMenu || openScreen != ActiveScreen.None;
-        if (wasInOverlay)
+        HandleLoadingIntents(update.Input);
+        if (scenes.AdvanceLoading(out bool loadingJustFinished) || loadingJustFinished)
         {
-            // Keep tracking controller sticks and ScreenSet controls while a menu or overlay screen holds focus.
-            walker.ReadInput(update.Input, hostSeconds, worldHeld: true);
-        }
-        HandleMenuIntents(update.Input);
-        if (wasInOverlay && (inMenu || openScreen != ActiveScreen.None))
-            input.DispatchScreen(() => !inMenu && openScreen == ActiveScreen.None);
-        if (inMenu || openScreen != ActiveScreen.None || wasInOverlay)
-        {
-            if ((inMenu || openScreen != ActiveScreen.None) && !wasInOverlay)
-                walker.ReadInput(update.Input, hostSeconds, worldHeld: true);
+            // While LoadingScreen builds or reveals the new level (and on the final tick it closes), keep gameplay
+            // inputs clear so no keys held during the build hold leak into play.
             walker.ClearJump();
             moveMagnitude = 0f;
             sprinting = false;
-            play.HandleIntents(update.Input);
+            SyncControlFocus();
+            SyncPlayTimeMode();
+            engine.GameplayTime.SetRate(playTime.Rate);
+            play.Combat.Present(update.Facts.HostElapsedSeconds);
+            Publish(worldHeld: !playTime.Goes, steps: 0, hostSeconds: hostSeconds);
+            return ProductUpdateResult.None;
+        }
+
+        bool wasInOverlay = inMenu || OpenScreen != ActiveScreen.None;
+        StickFrame overlayStick = default;
+        if (wasInOverlay)
+        {
+            // Keep tracking controller sticks and ScreenSet controls while a menu or overlay screen holds focus.
+            overlayStick = walker.ReadInput(update.Input, hostSeconds, worldHeld: true);
+        }
+        HandleMenuIntents(update.Input);
+        play.HandleUiIntents(update.Input);
+        if (wasInOverlay && (inMenu || OpenScreen != ActiveScreen.None))
+            input.DispatchScreen(() => !inMenu && OpenScreen == ActiveScreen.None);
+        if (inMenu || OpenScreen != ActiveScreen.None || wasInOverlay)
+        {
+            if ((inMenu || OpenScreen != ActiveScreen.None) && !wasInOverlay)
+                overlayStick = walker.ReadInput(update.Input, hostSeconds, worldHeld: true);
+            play.Handling?.UpdateScreens(hostSeconds, overlayStick.ScreenStick);
+            walker.ClearJump();
+            moveMagnitude = 0f;
+            sprinting = false;
             SyncControlFocus();
             SyncPlayTimeMode();
             engine.GameplayTime.SetRate(playTime.Rate);
@@ -204,10 +229,12 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
                         suspendedByClear = false;
                     }
                     stickFrame = walker.ReadInputSlice(slice, consumeInterval: isLastSlice && !isClear, worldHeld: worldHeldBefore);
-                    if (input.Dispatch(() => restarted || inMenu || openScreen != ActiveScreen.None || paused || scenes.Building))
+                    play.Look();
+                    if (input.Dispatch(() => restarted || inMenu || OpenScreen != ActiveScreen.None || paused || scenes.Building))
                     {
                         if (!restarted)
                         {
+                            SyncControlFocus();
                             SyncPlayTimeMode();
                             engine.GameplayTime.SetRate(playTime.Rate);
                             Publish(worldHeld: !playTime.Goes, steps: 0, hostSeconds: hostSeconds);
@@ -238,8 +265,6 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             walker.ClearJump();
         if (frame.Movement != System.Numerics.Vector2.Zero) run.Dismiss();
 
-        play.HandleIntents(update.Input);
-
         SyncPlayTimeMode();
         bool building = scenes.Building; // the world holds, and nothing leaves the level, until the next is drawn
         uint steps = developer.Steps(playTime, update.Facts.AdmittedStepCount, update.Facts.HostElapsedSeconds);
@@ -268,8 +293,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         if (stepped > 0) scenes.Current.Animate(worldSeconds);
         if (!building && scenes.Level is { } level && level.RiftAt(walker.Feet) is { } rift)
         {
-            run.Travel(level, rift);
-            BeginBuildHold();
+            OnRiftTravel(level, rift);
             Publish(worldHeld: true, steps: (int)stepped, hostSeconds: hostSeconds, passedWorldSeconds: stepped * delta);
             return ProductUpdateResult.None;
         }
@@ -307,7 +331,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     public void Restart()
     {
         if (disposed) return;
-        openScreen = ActiveScreen.None;
+        CloseAllScreens();
         developer.OnRestart();
         play.ResetPlayer();
         EnterScene();
@@ -321,10 +345,11 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
 
     public void Shutdown() => Dispose();
 
-    /// <summary>Inventory and menu claims made while a screen holds the game paused apply at once, and the facts follow.</summary>
+    /// <summary>Pack, hotbar, loading and menu claims made while a screen holds the game paused apply at once, and the facts follow.</summary>
     public void HandlePausedIntents(ReadOnlySpan<ProductInputEvent> intents)
     {
-        if (!disposed && (HandleMenuIntents(intents) | play.HandleIntents(intents))) Publish();
+        if (!disposed && (HandleLoadingIntents(intents) | HandleMenuIntents(intents) | play.HandleUiIntents(intents)))
+            Publish();
     }
 
     public void RegisterDebugCommands(IDebugCommandModuleRegistrar registrar)
@@ -338,7 +363,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             RebuildSeed,
             RebuildFloorTexture,
             () => (scenes.Building, scenes.LastBuild),
-            scenes.Travel,
+            (tileset, layout, seed) => scenes.Travel(tileset, layout, seed),
             ReturnToLevel,
             EnterGallery,
             EnterRange,
@@ -377,8 +402,9 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         playTime.Holds("building", () => scenes.Building);
         playTime.Holds("paused", () => paused, alsoByHand: false);
         playTime.Screen("menu", () => inMenu, Behind.Held);
-        playTime.Screen("inventory", () => openScreen == ActiveScreen.Inventory, Behind.Held);
-        playTime.Screen("sheet", () => openScreen == ActiveScreen.Sheet, Behind.Held);
+        playTime.Screen("inventory", () => play.Handling?.PackOpen == true, Behind.Held);
+        playTime.Screen("hotbar", () => play.Handling?.HotbarOpen == true, Behind.Held);
+        playTime.Screen("sheet", () => sheetOpen, Behind.Held);
         playTime.Takes("movement", () => moveMagnitude > 0f, canAct: true);
         playTime.Takes("stance", () => walker.OnFoot.AboutTo, canAct: true);
         playTime.Takes("airborne", () => walker.Airborne || walker.JumpPending, canAct: true);
@@ -410,14 +436,18 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
 
     private ControlFocus DesiredControlFocus() =>
         paused || scenes.Building ? ControlFocus.Suspended
-        : inMenu || openScreen != ActiveScreen.None ? ControlFocus.Screen
+        : inMenu || OpenScreen != ActiveScreen.None ? ControlFocus.Screen
         : walker.Flying ? ControlFocus.ExternalView
         : ControlFocus.World;
 
     private string ActiveScreenOwner() =>
         inMenu ? "menu"
-        : openScreen == ActiveScreen.Inventory ? "inventory"
-        : "sheet";
+        : OpenScreen switch
+        {
+            ActiveScreen.Inventory => "inventory",
+            ActiveScreen.Hotbar => "hotbar",
+            _ => "sheet",
+        };
 
     private void SyncControlFocus(bool flightChanged = false)
     {
@@ -447,9 +477,15 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         }
     }
 
+    private void OnRiftTravel(LevelScene level, RiftPoint rift)
+    {
+        run.Travel(level, rift);
+        BeginBuildHold();
+    }
+
     private void BeginBuildHold()
     {
-        openScreen = ActiveScreen.None;
+        CloseAllScreens();
         walker.ClearJump();
         moveMagnitude = 0f;
         sprinting = false;
@@ -460,27 +496,60 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         engine.GameplayTime.SetRate(playTime.Rate);
     }
 
-    private void ToggleMenuOrCloseScreen()
+    private void CloseAllScreens()
     {
-        if (openScreen != ActiveScreen.None)
-            SetOverlayScreen(ActiveScreen.None);
-        else if (inMenu)
-            LeaveMenu();
-        else
-            EnterMenu();
+        sheetOpen = false;
+        play.Handling?.CloseScreens();
     }
 
-    private void ToggleOverlayScreen(ActiveScreen target) =>
-        SetOverlayScreen(openScreen == target ? ActiveScreen.None : target);
-
-    private void SetOverlayScreen(ActiveScreen next)
+    private void ToggleMenuOrCloseScreen()
     {
-        if (openScreen == next) return;
-        openScreen = next;
+        if (play.Handling?.HotbarOpen == true)
+            play.Handling.Arranging.Back();
+        else if (play.Handling?.PackOpen == true)
+            play.Handling.Search.Back();
+        else if (sheetOpen)
+            sheetOpen = false;
+        else if (inMenu)
+        {
+            LeaveMenu();
+            return;
+        }
+        else
+        {
+            EnterMenu();
+            return;
+        }
+        FinishScreenChange();
+    }
+
+    private void ToggleInventoryScreen()
+    {
+        sheetOpen = false;
+        play.Handling?.TogglePack();
+        FinishScreenChange();
+    }
+
+    private void ToggleHotbarScreen()
+    {
+        sheetOpen = false;
+        play.Handling?.ToggleHotbarArrange();
+        FinishScreenChange();
+    }
+
+    private void ToggleSheetScreen()
+    {
+        play.Handling?.CloseScreens();
+        sheetOpen = !sheetOpen;
+        FinishScreenChange();
+    }
+
+    private void FinishScreenChange()
+    {
         walker.ClearJump();
         moveMagnitude = 0f;
         sprinting = false;
-        if (openScreen != ActiveScreen.None) playTime.Stop();
+        if (OpenScreen != ActiveScreen.None) playTime.Stop();
         SyncControlFocus();
         SyncPlayTimeMode();
         engine.GameplayTime.SetRate(playTime.Rate);
@@ -613,9 +682,17 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         return null;
     }
 
+    private bool HandleLoadingIntents(ReadOnlySpan<ProductInputEvent> intents)
+    {
+        bool changed = false;
+        foreach (ProductInputEvent ev in intents)
+            if (LoadingPage.Asks(ev)) changed |= scenes.Loading.GoOn();
+        return changed;
+    }
+
     /// <summary>
     /// Main and pause menu claims (intent <c>riders.menu</c>, contract <c>riders.menu.v1</c>): start or resume play,
-    /// restart the run, enter debug scenes (Combat Range, Art Gallery), switch the active arm rig, open the menu, or quit.
+    /// restart the run, enter debug scenes (Combat Range, Art Gallery), switch the active arm rig, open screens, or quit.
     /// </summary>
     private bool HandleMenuIntents(ReadOnlySpan<ProductInputEvent> intents)
     {
@@ -679,23 +756,37 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
                         changed = true;
                         break;
                     case "openInventory":
-                        if (!inMenu && !scenes.Building) SetOverlayScreen(ActiveScreen.Inventory);
+                        if (!inMenu && !scenes.Building)
+                        {
+                            sheetOpen = false;
+                            if (play.Handling?.PackOpen != true) play.Handling?.TogglePack();
+                            FinishScreenChange();
+                        }
                         changed = true;
                         break;
                     case "openSheet":
-                        if (!inMenu && !scenes.Building) SetOverlayScreen(ActiveScreen.Sheet);
+                        if (!inMenu && !scenes.Building)
+                        {
+                            play.Handling?.CloseScreens();
+                            sheetOpen = true;
+                            FinishScreenChange();
+                        }
                         changed = true;
                         break;
                     case "toggleInventory":
-                        if (!inMenu && !scenes.Building) ToggleOverlayScreen(ActiveScreen.Inventory);
+                        if (!inMenu && !scenes.Building) ToggleInventoryScreen();
                         changed = true;
                         break;
                     case "toggleSheet":
-                        if (!inMenu && !scenes.Building) ToggleOverlayScreen(ActiveScreen.Sheet);
+                        if (!inMenu && !scenes.Building) ToggleSheetScreen();
                         changed = true;
                         break;
                     case "closeScreen":
-                        if (openScreen != ActiveScreen.None) SetOverlayScreen(ActiveScreen.None);
+                        if (OpenScreen != ActiveScreen.None)
+                        {
+                            CloseAllScreens();
+                            FinishScreenChange();
+                        }
                         changed = true;
                         break;
                     case "quit":
@@ -716,7 +807,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private void LeaveMenu()
     {
         inMenu = false;
-        openScreen = ActiveScreen.None;
+        CloseAllScreens();
         hasPlayed = true;
         walker.ClearJump();
         moveMagnitude = 0f;
@@ -729,7 +820,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private void EnterMenu()
     {
         inMenu = true;
-        openScreen = ActiveScreen.None;
+        CloseAllScreens();
         walker.ClearJump();
         moveMagnitude = 0f;
         sprinting = false;
@@ -760,7 +851,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     /// <summary>Play takes up the current scene at the run's depth and the walker stands at its spawn.</summary>
     private void EnterScene()
     {
-        openScreen = ActiveScreen.None;
+        CloseAllScreens();
         run.EnterScene();
         developer.OnSceneChanged();
         moveMagnitude = 0f;
@@ -774,7 +865,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     /// <summary>The player has fallen: the run ends (its haul lost) and the next begins, with the world held.</summary>
     private void Defeated()
     {
-        openScreen = ActiveScreen.None;
+        CloseAllScreens();
         run.Fell();
         walker.ClearJump();
         moveMagnitude = 0f;
@@ -791,6 +882,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     private void Publish(bool worldHeld, int steps = 0, float hostSeconds = 0f, double passedWorldSeconds = 0d)
     {
         developer.Look(passedWorldSeconds, hostSeconds);
+        play.Look();
         using (snapshotPart.Time())
         {
             if (scenes.Level is { } level)
@@ -803,8 +895,10 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
         developer.DrawOverlays(steps);
         using (hudPart.Time())
         {
-            engine.Ui.PublishProjection(new UiProjection(hud, Hud.Create(scenes.Current, walker, playTime, worldSeconds, play, run, fonts,
-                new MenuFacts(inMenu, hasPlayed, scenes.SceneId, engine.Host.Read().ExitAvailable, OpenScreenId))));
+            uiValues.Clear();
+            uint root = Hud.Write(uiValues, scenes.Current, scenes.Loading, walker, playTime, worldSeconds, play, run, fonts,
+                new MenuFacts(inMenu, hasPlayed, scenes.SceneId, engine.Host.Read().ExitAvailable, OpenScreenId));
+            projection.Publish(uiValues, root);
         }
     }
 }

@@ -11,8 +11,11 @@
     <RustyEngineProductEntryType>RustyRiders.Game.RustyRidersProduct</RustyEngineProductEntryType>
     <RustyEngineProductId>rusty-riders</RustyEngineProductId>
     <RustyEngineProductTitle>Rusty Riders</RustyEngineProductTitle>
-    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/../ui</RustyEngineProductUiRoot>
+    <RustyEngineProductUiSourceRoot>$(MSBuildProjectDirectory)/../ui</RustyEngineProductUiSourceRoot>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/obj/ui</RustyEngineProductUiRoot>
     <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <TypeScriptRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../..'))</TypeScriptRoot>
+    <RustyEngineProductUiBuildCommand>node "$(TypeScriptRoot)/node_modules/typescript/bin/tsc" -p "$(RustyEngineProductUiSourceRoot)/tsconfig.json" --outDir "$(RustyEngineProductUiRoot)"</RustyEngineProductUiBuildCommand>
     <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/../../content</RustyEngineProductContentRoot>
     <RustyEngineProductUiProjectionStream>rusty-riders</RustyEngineProductUiProjectionStream>
     <RustyEngineProductUiProjectionContract>rusty.riders.hud</RustyEngineProductUiProjectionContract>
@@ -29,12 +32,19 @@
     <RustyEngineProductAmbientOcclusion>enabled</RustyEngineProductAmbientOcclusion>
     <RustyEngineProductAmbientOcclusionStrength>1.0</RustyEngineProductAmbientOcclusionStrength>
     <RustyEngineProductAmbientOcclusionRadius>0.75</RustyEngineProductAmbientOcclusionRadius>
-    <RustyEngineWatchPaths>$(MSBuildProjectDirectory);$(RustyEngineProductUiRoot);$(RustyEngineProductContentRoot)</RustyEngineWatchPaths>
+    <RustyEngineWatchPaths>$(MSBuildProjectDirectory);$(RustyEngineProductUiSourceRoot);$(RustyEngineProductContentRoot)</RustyEngineWatchPaths>
   </PropertyGroup>
 
   <ItemGroup>
-    <RustyEngineProductInputIntent Include="riders.inventory" Value="payload:riders.inventory.v1" />
     <RustyEngineProductInputIntent Include="riders.menu" Value="payload:riders.menu.v1" />
+    <RustyEngineProductInputIntent Include="worlds.pack" Value="payload:worlds.pack.v1" />
+    <RustyEngineProductInputIntent Include="worlds.hotbar" Value="payload:worlds.hotbar.v1" />
+    <RustyEngineProductInputIntent Include="worlds.loading" Value="payload:worlds.loading.v1" />
+    <RustyEngineProductUiInput Include="$(TypeScriptRoot)/package-lock.json" />
+    <RustyEngineProductUiInput Include="$(RustyEngineProductUiSourceRoot)/riders.css" />
+    <RustyEngineProductUiInput Include="$(RustyEngineProductUiSourceRoot)/art/**/*" />
+    <!-- Item icons served to worlds-pack and worlds-hotbar via RustyWorlds.Presentation.Pictures. -->
+    <RustyEngineProductUiContent Include="ui/icons" />
     <!-- The held presentation reloads in place under rusty dev (RustyRidersProduct.ReloadHeld). -->
     <RustyEngineLiveContent Include="held/looks.json" />
     <RustyEngineLiveContent Include="held/stances.json" />
@@ -70,4 +80,34 @@
     <ProjectReference Include="$(WorldsSource)/src/RustyWorlds.Presentation/RustyWorlds.Presentation.csproj" Condition="'$(WorldsSource)' != ''" />
     <InternalsVisibleTo Include="RustyRiders.Tests" />
   </ItemGroup>
+
+  <!-- TypeScript comes from npm at the version package-lock.json pins, the first time a UI build needs it. -->
+  <Target Name="InstallTypeScript" BeforeTargets="BuildRustyEngineProductUi"
+          Inputs="$(TypeScriptRoot)/package-lock.json" Outputs="$(TypeScriptRoot)/node_modules/.package-lock.json">
+    <Exec Command="npm ci --no-audit --no-fund" WorkingDirectory="$(TypeScriptRoot)" />
+  </Target>
+
+  <!-- The pinned Engine's declarations, beside the source so tsc and editors find them without churn. -->
+  <Target Name="CopyEngineUiTypes" BeforeTargets="BuildRustyEngineProductUi">
+    <PropertyGroup>
+      <EngineUiTypesHere>$(RustyEngineProductUiSourceRoot)/engine-types/$([System.IO.Path]::GetFileName('$(RustyEngineProductUiTypes)'))</EngineUiTypesHere>
+    </PropertyGroup>
+    <GetFileHash Files="$(RustyEngineProductUiTypes)">
+      <Output TaskParameter="Hash" PropertyName="EngineUiTypesHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(EngineUiTypesHere)" Condition="Exists('$(EngineUiTypesHere)')">
+      <Output TaskParameter="Hash" PropertyName="EngineUiTypesHashHere" />
+    </GetFileHash>
+    <Copy SourceFiles="$(RustyEngineProductUiTypes)" DestinationFiles="$(EngineUiTypesHere)" Condition="'$(EngineUiTypesHash)' != '$(EngineUiTypesHashHere)'" />
+  </Target>
+
+  <!-- Stage Rift Riders' CSS and UI art ornaments alongside compiled JS under obj/ui/. -->
+  <Target Name="CopyRidersUiAssets" AfterTargets="BuildRustyEngineProductUi" BeforeTargets="StageRustyEngineProductAssets">
+    <ItemGroup>
+      <_RidersUiStatic Include="$(RustyEngineProductUiSourceRoot)/riders.css" />
+      <_RidersUiArt Include="$(RustyEngineProductUiSourceRoot)/art/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_RidersUiStatic)" DestinationFolder="$(RustyEngineProductUiRoot)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_RidersUiArt)" DestinationFiles="@(_RidersUiArt->'$(RustyEngineProductUiRoot)/art/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

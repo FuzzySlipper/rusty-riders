@@ -3,15 +3,15 @@ using RustyRiders.Game.Gallery;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Player;
 using RustyRiders.Game.Range;
+using RustyWorlds.Loading;
 
 namespace RustyRiders.Game.Levels;
 
 /// <summary>
 /// Which scene is current and how the next is built: a generated level from the level settings and seed (rejecting
-/// unplayable seeds), or the gallery. Travel and the developer keys build the next level in the background
-/// (<see cref="LevelBuild"/>) while the current scene stays shown, and <see cref="Advance"/> switches to it once it is
-/// drawn. The first level, the gallery and the developer overrides (an exact level or build) are built at once, the
-/// current scene staying whole until the next one is built. Either way the old scene is then disposed.
+/// unplayable seeds), the combat range, or the gallery. Travel and the developer keys build the next level in the
+/// background (<see cref="LevelBuild"/>) wrapped in <see cref="RustyWorlds.Loading.LoadingScreen"/> so the player sees
+/// progress and the current scene stays whole until the next is drawn. Either way the old scene is then disposed.
 /// </summary>
 internal sealed class Scenes : IDisposable
 {
@@ -22,7 +22,13 @@ internal sealed class Scenes : IDisposable
     private readonly PreparationJobs jobs;
     private readonly LevelRules rules;
     private readonly SceneAtmosphere atmosphere;
+    private readonly LoadingScreen loading = new();
     private LevelBuild? pending;
+    private LevelScene? readyBuilt;
+    private LevelSettings readySettings = null!;
+    private int readySeed;
+    private string readyReport = "";
+    private Action? onSceneEntered;
 
     internal Scenes(IEngineContext engine, PreparationJobs jobs, LevelRules rules)
     {
@@ -42,6 +48,7 @@ internal sealed class Scenes : IDisposable
     internal LevelRules Rules => rules;
     internal LevelSettings Settings { get; private set; }
     internal int Seed { get; private set; }
+    internal LoadingScreen Loading => loading;
     internal bool ShowingLevel => Current is LevelScene;
     internal bool ShowingRange => Current is RangeScene;
     internal bool ShowingGallery => Current is GalleryScene;
@@ -49,26 +56,30 @@ internal sealed class Scenes : IDisposable
     internal string SceneId => Current switch { RangeScene => "range", GalleryScene => "gallery", _ => "level" };
     internal LevelScene? Level => Current as LevelScene;
     internal RangeScene? Range => Current as RangeScene;
-    /// <summary>Whether a level is being built in the background; the current scene stays until it is drawn.</summary>
-    internal bool Building => pending is not null;
+    /// <summary>Whether a level is being built or revealed through <see cref="Loading"/>; the world holds until complete.</summary>
+    internal bool Building => pending is not null || readyBuilt is not null || loading.IsOpen;
     /// <summary>What the last background build cost, or why it failed (developer readout).</summary>
     internal string LastBuild { get; private set; } = "";
 
+    /// <summary>Registers the callback run when a background-built scene becomes active (for <see cref="LoadingScreen"/>).</summary>
+    internal void OnEntered(Action? entered) => onSceneEntered = entered;
+
     /// <summary>Starts building a level of a tileset, layout and seed in the background (a rift's destination).</summary>
-    internal void Travel(string tileset, string layout, int seed) => Begin(Settings with { Tileset = tileset, Layout = layout }, seed);
+    internal void Travel(string tileset, string layout, int seed, string? title = null) =>
+        Begin(Settings with { Tileset = tileset, Layout = layout }, seed, title ?? $"Entering {WorldTitle(tileset)}");
 
     /// <summary>The same level settings on the next seed, built in the background (developer key).</summary>
-    internal void NextSeed() => Begin(Settings, Seed + 1);
+    internal void NextSeed() => Begin(Settings, Seed + 1, "Rebuilding level");
 
     /// <summary>The next level build (tiles, shells, sweeps, kit), built in the background (developer key).</summary>
-    internal void NextBuild() => Begin(Settings with { Build = Settings.NextBuild }, Seed);
+    internal void NextBuild() => Begin(Settings with { Build = Settings.NextBuild }, Seed, "Rebuilding level");
 
     /// <summary>The tileset's next shell floor texture after the current one, then its own again, built in the background (developer key).</summary>
     internal void NextFloorTexture()
     {
         string[] ids = FloorTextureIds();
         int next = Array.IndexOf(ids, Settings.FloorTexture) + 1;
-        Begin(Settings with { FloorTexture = next < ids.Length ? ids[next] : null }, Seed);
+        Begin(Settings with { FloorTexture = next < ids.Length ? ids[next] : null }, Seed, "Rebuilding level");
     }
 
     /// <summary>Lists authored shell floor texture ids for the current tileset.</summary>
@@ -82,31 +93,20 @@ internal sealed class Scenes : IDisposable
     internal void SetFloorTexture(string? textureId) => SwitchNow(Settings with { FloorTexture = textureId }, Seed);
 
     /// <summary>
-    /// This update's share of a background build; true when it switched to the built level. A build that fails is
-    /// dropped (the current scene stays) and its error is <see cref="LastBuild"/>.
+    /// Advances the active <see cref="LoadingScreen"/> and background <see cref="LevelBuild"/> by one update.
+    /// Returns true while loading still owns the update, or on the exact final tick when loading closes after
+    /// the new scene's first frame was drawn.
     /// </summary>
-    internal bool Advance()
+    internal bool AdvanceLoading(out bool justFinished)
     {
-        if (pending is null) return false;
-        LevelScene? built;
-        try
+        justFinished = false;
+        if (!loading.IsOpen) return false;
+        bool stillLoading = loading.Update();
+        if (!stillLoading)
         {
-            built = pending.Advance(BuildSecondsPerUpdate);
-        }
-        catch (Exception error) when (error is InvalidOperationException or EngineCallException)
-        {
-            LastBuild = $"{pending.Settings.Tileset} · {pending.Settings.Layout} failed: {error.Message}";
-            Console.Error.WriteLine($"Level build {LastBuild}");
-            Cancel();
+            justFinished = true;
             return false;
         }
-        if (built is null) return false;
-        (Settings, Seed) = (pending.Settings, pending.Seed);
-        string report = pending.Report;
-        Cancel();
-        long switching = System.Diagnostics.Stopwatch.GetTimestamp(); // load-cost evidence only
-        Show(built);
-        LastBuild = FormattableString.Invariant($"{report}; switch {System.Diagnostics.Stopwatch.GetElapsedTime(switching).TotalMilliseconds:0.0} ms");
         return true;
     }
 
@@ -157,16 +157,60 @@ internal sealed class Scenes : IDisposable
         atmosphere.Dispose();
     }
 
-    private void Begin(LevelSettings settings, int seed)
+    private void Begin(LevelSettings settings, int seed, string title)
     {
         Cancel();
         pending = new LevelBuild(engine, jobs, rules, settings, seed);
+        loading.Open(
+            title,
+            [
+                new LoadingStep("Shaping the rift", static () => { }, StepPendingBuild),
+                new LoadingStep("Arriving", CommitReadyBuild),
+            ],
+            HandleBuildFailure);
+    }
+
+    private LoadingShare StepPendingBuild()
+    {
+        if (pending is null) return LoadingShare.Over;
+        LevelScene? built = pending.Advance(BuildSecondsPerUpdate);
+        if (built is null) return LoadingShare.Of(pending.Progress);
+        readyBuilt = built;
+        readySettings = pending.Settings;
+        readySeed = pending.Seed;
+        readyReport = pending.Report;
+        pending.Dispose();
+        pending = null;
+        return LoadingShare.Over;
+    }
+
+    private void CommitReadyBuild()
+    {
+        if (readyBuilt is null) return;
+        LevelScene built = readyBuilt;
+        readyBuilt = null;
+        (Settings, Seed) = (readySettings, readySeed);
+        long switching = System.Diagnostics.Stopwatch.GetTimestamp(); // load-cost evidence only
+        Show(built);
+        LastBuild = FormattableString.Invariant($"{readyReport}; switch {System.Diagnostics.Stopwatch.GetElapsedTime(switching).TotalMilliseconds:0.0} ms");
+        onSceneEntered?.Invoke();
+    }
+
+    private void HandleBuildFailure(LoadingFailure failure)
+    {
+        string target = pending is not null ? $"{pending.Settings.Tileset} · {pending.Settings.Layout}" : failure.Title;
+        LastBuild = $"{target} failed: {failure.Why.Message}";
+        Console.Error.WriteLine($"Level build {LastBuild}");
+        Cancel();
     }
 
     private void Cancel()
     {
+        loading.Close();
         pending?.Dispose();
         pending = null;
+        readyBuilt?.Dispose();
+        readyBuilt = null;
     }
 
     // The current scene stays whole until the next one is built; a failure leaves the settings as they were.
@@ -188,4 +232,7 @@ internal sealed class Scenes : IDisposable
         // could keep committed long into play; it is collected here, inside the switch, while little else lives.
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
     }
+
+    private string WorldTitle(string tileset) =>
+        rules.Worlds.FirstOrDefault(w => w.Tileset == tileset)?.Name ?? tileset;
 }

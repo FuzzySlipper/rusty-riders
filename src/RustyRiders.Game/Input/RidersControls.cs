@@ -17,10 +17,10 @@ internal static class RidersControls
     /// <summary>Active control set during live play (inactive behind menus, screens, pause or background builds).</summary>
     internal const string PlaySet = "play";
 
-    /// <summary>Active control set while the menu, inventory or character sheet screen has focus.</summary>
+    /// <summary>Active control set while the menu, pack, hotbar arrangement or character sheet screen has focus.</summary>
     internal const string ScreenSet = "screen";
 
-    /// <summary>Number of direct weapon slots bound to Digit1–Digit9.</summary>
+    /// <summary>Number of direct hotbar/weapon slots bound to Digit1–Digit9.</summary>
     internal const int WeaponSlotCount = 9;
 
     internal static readonly InputAction
@@ -35,12 +35,29 @@ internal static class RidersControls
         Wait = new("wait", "Wait", KeyboardControl.KeyT, ControllerButton.Button13) { Group = "Time", Sets = [PlaySet] },
         Inventory = new("inventory", "Inventory", KeyboardControl.KeyI, ControllerButton.Button8) { Group = "Interface", Sets = [PlaySet, ScreenSet] },
         Sheet = new("sheet", "Character sheet", KeyboardControl.KeyC, ControllerButton.Button12) { Group = "Interface", Sets = [PlaySet, ScreenSet] },
+        HotbarArrange = new("hotbar", "Arrange hotbar", KeyboardControl.KeyU) { Group = "Interface", Sets = [PlaySet, ScreenSet] },
         Menu = new("menu", "Game menu", KeyboardControl.Escape, ControllerButton.Button9)
         {
             Group = "Interface",
             Sets = [PlaySet, ScreenSet],
             FixedBecause = "These always open or close the game menu, so it is never lost.",
         },
+        // Screen-only navigation for Pack/Cache Search and Hotbar Arranging (zero clash with PlaySet or FpsInputBindings.Standard).
+        ScreenUp = new("screen-up", "Previous row", KeyboardControl.ArrowUp) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenDown = new("screen-down", "Next row", KeyboardControl.ArrowDown, ControllerButton.Button13) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenLeft = new("screen-left", "Previous slot", KeyboardControl.ArrowLeft, ControllerButton.Button14) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenRight = new("screen-right", "Next slot", KeyboardControl.ArrowRight, ControllerButton.Button15) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenConfirm = new("screen-confirm", "Use or confirm", KeyboardControl.Enter, ControllerButton.Button0) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenBack = new("screen-back", "Back or let go", KeyboardControl.Backspace, ControllerButton.Button1) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenPick = new("screen-pick", "Pick up or place", KeyboardControl.Space, ControllerButton.Button2) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenPickHalf = new("screen-pick-half", "Pick up half", KeyboardControl.KeyX, ControllerButton.Button3) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenOtherSide = new("screen-other-side", "Switch side or worn", KeyboardControl.Tab, ControllerButton.Button4) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenAnotherUse = new("screen-another-use", "Cycle item action", KeyboardControl.KeyQ, ControllerButton.Button5) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenFewer = new("screen-fewer", "Fewer", KeyboardControl.BracketLeft) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenMore = new("screen-more", "More", KeyboardControl.BracketRight) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenSort = new("screen-sort", "Sort or clear", KeyboardControl.KeyR) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenFilter = new("screen-filter", "Next filter", KeyboardControl.KeyF) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
+        ScreenArrangeHotbar = new("screen-arrange-hotbar", "Move to hotbar", KeyboardControl.KeyE) { Group = "Pack & Hotbar", Sets = [ScreenSet] },
         ToggleFlight = new("toggle-flight", "Toggle flight", KeyboardControl.KeyF) { Group = "Developer", Sets = [PlaySet] },
         Restart = new("restart", "Restart", KeyboardControl.KeyH) { Group = "Run", Sets = [PlaySet] },
         ToggleGallery = new("toggle-gallery", "Toggle gallery", KeyboardControl.KeyG) { Group = "Developer", Sets = [PlaySet] },
@@ -52,7 +69,7 @@ internal static class RidersControls
     internal static readonly InputAction[] WeaponSlots =
     [
         .. Enumerable.Range(1, WeaponSlotCount).Select(slot =>
-            new InputAction($"weapon-{slot}", $"Weapon {slot}", KeyboardControl.Digit1 + (uint)(slot - 1)) { Group = "Weapons", Sets = [PlaySet] }),
+            new InputAction($"weapon-{slot}", $"Hotbar {slot}", KeyboardControl.Digit1 + (uint)(slot - 1)) { Group = "Weapons", Sets = [PlaySet] }),
     ];
 
     /// <summary>Every product-declared action, registered once beside <see cref="FpsInput"/>'s movement/stance actions.</summary>
@@ -60,7 +77,11 @@ internal static class RidersControls
     [
         Attack, Guard, FineAim, Reload, Use, UseConsumable,
         .. WeaponSlots, PreviousWeapon, NextWeapon,
-        Wait, Inventory, Sheet, Menu,
+        Wait, Inventory, Sheet, HotbarArrange, Menu,
+        ScreenUp, ScreenDown, ScreenLeft, ScreenRight,
+        ScreenConfirm, ScreenBack, ScreenPick, ScreenPickHalf,
+        ScreenOtherSide, ScreenAnotherUse, ScreenFewer, ScreenMore,
+        ScreenSort, ScreenFilter, ScreenArrangeHotbar,
         ToggleFlight, Restart,
         ToggleGallery, ToggleRange, NextSeed, NextBuild, NextFloorTexture,
     ];
@@ -79,7 +100,15 @@ internal static class RidersControls
     internal static readonly IReadOnlyDictionary<InputAction, PlayerKey> Keys = BuildKeys();
 
     /// <summary>Whether <paramref name="action"/> opens, toggles or closes a menu/overlay screen.</summary>
-    internal static bool IsScreenAction(InputAction action) => action == Menu || action == Inventory || action == Sheet;
+    internal static bool IsScreenAction(InputAction action) => action == Menu || action == Inventory || action == Sheet || action == HotbarArrange;
+
+    /// <summary>Maps a screen-navigation directional action to its grid step, or null.</summary>
+    internal static (int Right, int Down)? ScreenDirection(InputAction action) =>
+        action == ScreenUp ? (0, -1)
+        : action == ScreenDown ? (0, 1)
+        : action == ScreenLeft ? (-1, 0)
+        : action == ScreenRight ? (1, 0)
+        : null;
 
     /// <summary>
     /// Resolves any <see cref="PlayerControls"/> action (including <see cref="FpsInput"/>'s rebindable jump, crouch and
@@ -107,6 +136,7 @@ internal static class RidersControls
             [Wait] = PlayerKey.Once(new Asked("wait")),
             [Inventory] = PlayerKey.Once(new Asked("inventory")),
             [Sheet] = PlayerKey.Once(new Asked("sheet")),
+            [HotbarArrange] = PlayerKey.Once(new Asked("arrange-hotbar")),
             [Menu] = PlayerKey.Once(new Asked("menu")),
             [ToggleFlight] = PlayerKey.Once(new Asked("toggle-flight")),
             [Restart] = PlayerKey.Once(new Asked("restart")),

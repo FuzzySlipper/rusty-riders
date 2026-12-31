@@ -81,13 +81,31 @@ internal static class RidersHost
         PayloadData = Encoding.UTF8.GetBytes($"{{\"action\":\"{action}\"}}"),
     };
 
-    internal static ProductInputEvent InventoryIntent(string action, int index) => new()
+    internal static ProductInputEvent PackIntent(string jsonPayload) => new()
     {
         Kind = InputEventKind.DirectProductPayload,
         ValueKind = InputValueKind.ProductPayload,
-        Intent = Encoding.UTF8.GetBytes("riders.inventory"),
-        PayloadContract = Encoding.UTF8.GetBytes("riders.inventory.v1"),
-        PayloadData = Encoding.UTF8.GetBytes($"{{\"action\":\"{action}\",\"index\":{index}}}"),
+        Intent = Encoding.UTF8.GetBytes("worlds.pack"),
+        PayloadContract = Encoding.UTF8.GetBytes("worlds.pack.v1"),
+        PayloadData = Encoding.UTF8.GetBytes(jsonPayload),
+    };
+
+    internal static ProductInputEvent HotbarIntent(string jsonPayload) => new()
+    {
+        Kind = InputEventKind.DirectProductPayload,
+        ValueKind = InputValueKind.ProductPayload,
+        Intent = Encoding.UTF8.GetBytes("worlds.hotbar"),
+        PayloadContract = Encoding.UTF8.GetBytes("worlds.hotbar.v1"),
+        PayloadData = Encoding.UTF8.GetBytes(jsonPayload),
+    };
+
+    internal static ProductInputEvent LoadingIntent(string jsonPayload) => new()
+    {
+        Kind = InputEventKind.DirectProductPayload,
+        ValueKind = InputValueKind.ProductPayload,
+        Intent = Encoding.UTF8.GetBytes("worlds.loading"),
+        PayloadContract = Encoding.UTF8.GetBytes("worlds.loading.v1"),
+        PayloadData = Encoding.UTF8.GetBytes(jsonPayload),
     };
 
     internal static ProductInputEvent KeyDown(KeyboardControl control) => new()

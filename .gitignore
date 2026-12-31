@@ -9,6 +9,8 @@
 node_modules/
 target/
 src/ui/generated/
+src/ui/worlds/
+src/ui/engine-types/
 playwright-report/
 test-results/
 # Art the game draws: kept out of git and synced to the NAS by scripts/art-sync.sh. Each folder's

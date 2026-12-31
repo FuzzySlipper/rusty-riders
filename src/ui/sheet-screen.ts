@@ -1,7 +1,16 @@
 import { icon } from './art.js';
+import type { RidersFacts } from './facts.js';
+
+export interface MountedSheetScreen {
+  readonly name: 'sheet';
+  readonly element: HTMLElement;
+  draw(facts: RidersFacts): void;
+  enter(): void;
+  leave(): void;
+}
 
 /** The character sheet: attributes, derived stats with what they are made of, and resistances by damage kind. */
-export function mountSheetScreen(document) {
+export function mountSheetScreen(document: Document): MountedSheetScreen {
   const element = document.createElement('section');
   element.className = 'screen panel sheet-screen';
   element.setAttribute('aria-label', 'Character');
@@ -15,7 +24,12 @@ export function mountSheetScreen(document) {
     </div>
     <footer><kbd>C</kbd> or <kbd>Esc</kbd> back to the rift</footer>
     </div>`;
-  const row = (name, value, detail) => {
+
+  const attributesEl = element.querySelector<HTMLElement>('.attributes')!;
+  const derivedEl = element.querySelector<HTMLElement>('.derived')!;
+  const resistancesEl = element.querySelector<HTMLElement>('.resistances')!;
+
+  const row = (name: string, value: string, detail?: string): DocumentFragment => {
     const fragment = document.createDocumentFragment();
     const term = document.createElement('dt');
     term.textContent = name;
@@ -29,14 +43,15 @@ export function mountSheetScreen(document) {
     fragment.append(term, description);
     return fragment;
   };
-  const number = value => (Math.round(value * 100) / 100).toString();
 
-  function draw(facts) {
+  const number = (value: number): string => (Math.round(value * 100) / 100).toString();
+
+  function draw(facts: RidersFacts): void {
     const sheet = facts.sheet;
     if (!sheet) return;
-    element.querySelector('.attributes').replaceChildren(...sheet.attributes.map(a => row(a.name, number(a.value))));
-    element.querySelector('.derived').replaceChildren(...sheet.derived.map(d => row(d.name, number(d.value), d.detail)));
-    element.querySelector('.resistances').replaceChildren(...sheet.resistances.map(r => {
+    attributesEl.replaceChildren(...sheet.attributes.map((a) => row(a.name, number(a.value))));
+    derivedEl.replaceChildren(...sheet.derived.map((d) => row(d.name, number(d.value), d.detail)));
+    resistancesEl.replaceChildren(...sheet.resistances.map((r) => {
       const chip = document.createElement('div');
       chip.className = 'resistance';
       chip.append(icon(document, r.icon));

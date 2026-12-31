@@ -56,6 +56,7 @@ internal sealed class RidersActions : IDisposable
         Action onBuildStarted,
         Action onToggleMenu,
         Action onToggleInventory,
+        Action onToggleHotbar,
         Action onToggleSheet,
         Func<bool> canToggleMenu,
         Func<bool> canToggleOverlay)
@@ -73,7 +74,7 @@ internal sealed class RidersActions : IDisposable
             Held = () => playTime.HeldBy is string by ? $"The world is held by {by}." : null,
             Time = playTime,
         };
-        RegisterActions(onToggleFlight, onRestart, onSceneSwitched, onBuildStarted, onToggleMenu, onToggleInventory, onToggleSheet, canToggleMenu, canToggleOverlay);
+        RegisterActions(onToggleFlight, onRestart, onSceneSwitched, onBuildStarted, onToggleMenu, onToggleInventory, onToggleHotbar, onToggleSheet, canToggleMenu, canToggleOverlay);
 
         presses = new Presses(Ask, actions.WouldRefuse)
         {
@@ -135,16 +136,22 @@ internal sealed class RidersActions : IDisposable
 
     /// <summary>
     /// Dispatches screen-toggle edges (<see cref="RidersControls.Menu"/>, <see cref="RidersControls.Inventory"/>,
-    /// <see cref="RidersControls.Sheet"/>) while a menu or overlay screen holds focus in <see cref="RidersControls.ScreenSet"/>.
+    /// <see cref="RidersControls.HotbarArrange"/>, <see cref="RidersControls.Sheet"/>) and pack/hotbar screen navigation
+    /// while a menu or overlay screen holds focus in <see cref="RidersControls.ScreenSet"/>.
     /// </summary>
     internal bool DispatchScreen(Func<bool> shouldStop)
     {
         foreach (ActionEvent happened in controls.Happened)
         {
-            if (happened.Edge != ActionEdge.Pressed || !RidersControls.IsScreenAction(happened.Action))
-                continue;
-            if (RidersControls.Keys.TryGetValue(happened.Action, out PlayerKey? key))
-                Ask(key.Asks.First());
+            if (RidersControls.IsScreenAction(happened.Action))
+            {
+                if (happened.Edge == ActionEdge.Pressed && RidersControls.Keys.TryGetValue(happened.Action, out PlayerKey? key))
+                    Ask(key.Asks.First());
+            }
+            else
+            {
+                play.Handling?.HandleScreenAction(happened);
+            }
             if (shouldStop()) return true;
         }
         return false;
@@ -221,6 +228,7 @@ internal sealed class RidersActions : IDisposable
         Action onBuildStarted,
         Action onToggleMenu,
         Action onToggleInventory,
+        Action onToggleHotbar,
         Action onToggleSheet,
         Func<bool> canToggleMenu,
         Func<bool> canToggleOverlay)
@@ -313,7 +321,7 @@ internal sealed class RidersActions : IDisposable
             Takes = CombatTakes,
             Refuses = _ => RefuseCombatReady() ?? RefuseReload(),
         });
-        actions.Add(new PlayerAction("use", "Use a focused console button, cache or item within reach.", _ => play.UseInWorld())
+        actions.Add(new PlayerAction("use", "Use a focused console button, cache, rift or item within reach.", _ => play.UseInWorld())
         {
             Plain = true,
             Takes = UsingTakes,
@@ -329,16 +337,18 @@ internal sealed class RidersActions : IDisposable
                 ?? (play.Combat.Busy || play.Combat.ChangingHands ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
                     : play.Inventory.Ready is null ? new Refusal(RefusalKind.AgainstTheRules, "No consumable carried.") : null),
         });
-        actions.Add(new PlayerAction("weapon", "Select a carried weapon slot.", asked => play.Combat.Select((int)asked.Much!.Value - 1))
+        actions.Add(new PlayerAction("weapon", "Activate a hotbar slot (select weapon or use item).", asked => play.PressHotbar((int)asked.Much!.Value))
         {
             Plain = true,
             Much = new Amount("slot", 1, RidersControls.WeaponSlotCount),
             NeedsMuch = true,
             Takes = ChangingHandsTakes,
             Refuses = asked => play.Using ? new Refusal(RefusalKind.NotReady, "Hands are busy.")
-                : (int)asked.Much!.Value - 1 is var index && (index < 0 || index >= play.Inventory.Weapons.Count)
-                    ? new Refusal(RefusalKind.AgainstTheRules, "No weapon in that slot.")
-                    : null,
+                : (int)asked.Much!.Value is var slot && (slot < 1 || slot > RidersControls.WeaponSlotCount)
+                    ? new Refusal(RefusalKind.AgainstTheRules, "No hotbar slot.")
+                    : play.Handling is { } h && h.Hotbar.IsEmpty(slot)
+                        ? new Refusal(RefusalKind.AgainstTheRules, "Nothing in that slot.")
+                        : null,
         });
         actions.Add(new PlayerAction("previous-weapon", "Select the previous carried weapon.", _ => play.CycleWeapon(-1))
         {
@@ -366,6 +376,13 @@ internal sealed class RidersActions : IDisposable
                 : !canToggleMenu() ? new Refusal(RefusalKind.AgainstTheRules, "Start a run from the menu first.") : null,
         });
         actions.Add(new PlayerAction("inventory", "Open or close the inventory screen.", _ => onToggleInventory())
+        {
+            Plain = true,
+            WhileHeld = true,
+            Refuses = _ => scenes.Building ? new Refusal(RefusalKind.QuestionWaiting, "The world is held by building.")
+                : !canToggleOverlay() ? new Refusal(RefusalKind.AgainstTheRules, "Close the menu first.") : null,
+        });
+        actions.Add(new PlayerAction("arrange-hotbar", "Open or close hotbar arrangement.", _ => onToggleHotbar())
         {
             Plain = true,
             WhileHeld = true,

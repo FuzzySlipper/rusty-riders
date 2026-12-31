@@ -175,10 +175,16 @@ internal sealed class PlayerCombat : IDisposable
     internal void Select(int index)
     {
         if (index < 0 || index >= inventory.Weapons.Count) return;
-        ItemDefinition next = inventory.Weapons[index];
+        Select(inventory.Weapons[index].Id);
+    }
+
+    /// <summary>Requests carried weapon <paramref name="weaponId"/> in the right hand via <see cref="HeldHands.Select"/>.</summary>
+    internal void Select(string weaponId)
+    {
+        if (inventory.Weapons.All(w => w.Id != weaponId)) return;
         string? requestedBefore = hands.RequestedOf(ActorHands.Right);
-        bool interrupted = hands.Select(ActorHands.Right, next.Id);
-        bool changed = !string.Equals(requestedBefore, next.Id, StringComparison.Ordinal);
+        bool interrupted = hands.Select(ActorHands.Right, weaponId);
+        bool changed = !string.Equals(requestedBefore, weaponId, StringComparison.Ordinal);
         if (interrupted || changed)
         {
             activeReload = null;

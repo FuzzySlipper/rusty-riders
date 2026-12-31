@@ -13,10 +13,10 @@ board `rusty-riders`; work is scheduled as Den tasks, and technical documents ar
 
 ## Setup
 
-The supported runtime pair targets Linux x64. Install the .NET 10 SDK, `curl`
-and `tar`. NativeAOT also needs the platform compiler/linker prerequisites
-(Clang and zlib development headers on Linux). Get the Engine's `rusty`
-command once:
+The supported runtime pair targets Linux x64. Install the .NET 10 SDK, Node.js
+(for the TypeScript DOM UI build), `curl` and `tar`. NativeAOT also needs the
+platform compiler/linker prerequisites (Clang and zlib development headers on
+Linux). Get the Engine's `rusty` command once:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/FuzzySlipper/rusty-engine/main/scripts/install-rusty.sh | bash
@@ -53,14 +53,24 @@ Open the URL printed by the host and click to capture the mouse:
 | --- | --- |
 | WASD | Move |
 | Shift | Sprint |
+| Ctrl | Crouch |
 | Space | Jump |
+| LMB / RMB | Primary attack / guard |
+| 1–9 / Wheel | Hotbar slots (weapons & consumables) / cycle weapon |
+| E | Interact (open supply cache, take pickup, press range console button, travel rift) |
+| I | Pack, worn armour & two-sided looting (`worlds-pack`) |
+| U | Arrange hotbar (`worlds-hotbar`) |
+| C | Character sheet |
+| Q | Use ready consumable |
+| R | Reload (or return to start when not reloading) |
 | F | Toggle flight (Space and Ctrl rise and descend) |
-| N | New level with the next seed |
+| N | New level with the next seed (shows `worlds-loading` during background build) |
 | B | Cycle the level build: stamped tiles, generated shells, swept meshes (tilesets with a shell recipe), the parametric kit (tilesets with a kit recipe) |
 | V | Cycle the generated builds' floor texture through the recipe's generated candidates |
 | G | Switch between the level and the gallery |
-| R | Return to the start |
-| Esc | Release the mouse |
+| K | Switch between the level and the combat test range |
+| `` ` `` / F2 | Open developer menu & workbench (`worlds-developer`, with `--live-debug`) |
+| Esc | Close topmost overlay, or open Engine Options menu (Controls/Rebinding, Look, UI Scale, Main Menu) |
 
 The level collides with its ground and walls. In the gallery only the ground
 collides, so fly to see raised floors.
@@ -111,7 +121,8 @@ rusty build --aot
 | --- | --- |
 | `src/RustyRiders.Game/` | Ordinary safe C# product: level generation and stamping, gallery, walker, HUD facts, product metadata |
 | `tests/RustyRiders.Tests/` | Headless tests over `EngineTestHost` (no GPU, window, or art sync required) |
-| `src/ui/` | DOM companion: HUD and screens |
+| `src/ui/` | TypeScript DOM companion (`src/ui/tsconfig.json`, `package.json`): HUD, character sheet, main menu, shared `RustyWorlds` screens (`worlds-pack`, `worlds-hotbar`, `worlds-loading`, `worlds-developer`, `worlds-escape`) and Engine Options menu (`addOptionsMenu`) |
+| `content/ui/` | Granted UI assets (`alagard.ttf` title font and `icons/*.png` for shared `RustyWorlds` pack/hotbar pictures) |
 | `content/levels/` | The old generator's chunks, layouts, styles, tilesets and tile templates as JSON |
 | `content/level.json`, `content/walker.json`, `content/gallery.json` | Which level to stamp, walker tuning, gallery exhibits |
 | `content/art/` | Ignored, synced to the NAS by `scripts/art-sync.sh`: only art the game draws, converted GLBs and placement files, arms, hotel's held models, textures, UI art (each `sources.json` stays in git) |
