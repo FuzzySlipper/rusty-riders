@@ -29,6 +29,8 @@ public sealed class VoxelLevelTests(ITestOutputHelper output)
             Assert.NotNull(recipe.Surfaces.Mortar);
             Assert.NotNull(recipe.Surfaces.Scorched);
             Assert.NotNull(recipe.Masonry);
+            Assert.InRange(recipe.Masonry.SeamWidthFraction, 0.2f, 0.6f);
+            Assert.InRange(recipe.Masonry.SeamDarkness, 0.5f, 1.0f);
             Assert.NotNull(recipe.Damage);
             Assert.NotNull(recipe.Props);
             Assert.NotNull(recipe.Surfaces.Mural);
@@ -37,22 +39,15 @@ public sealed class VoxelLevelTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void StoneRoadMap_voxels_places_cubeobjects_has_two_material_walls_chips_scorches_and_protects_floor()
+    public void StoneRoadMap_voxels_is_default_places_props_stamps_continuous_doorway_seams_and_handles_combat()
     {
-        const string levelJson = """
-            {
-              "artRoot": "art",
-              "tileset": "StoneRoadMap",
-              "layout": "LevelLayout 3",
-              "seed": 1,
-              "wallHeight": 8,
-              "backgroundColor": [0.03, 0.028, 0.048],
-              "build": "voxels"
-            }
-            """;
-        using RidersHost.Session host = RidersHost.Create(contentOverrides: new Dictionary<string, string> { ["level.json"] = levelJson });
+        using RidersHost.Session host = RidersHost.Create();
         host.Call(engine =>
         {
+            LevelSettings loaded = LevelSettings.Load(engine);
+            Assert.Equal("StoneRoadMap", loaded.Tileset);
+            Assert.Equal(LevelSettings.VoxelsBuild, loaded.Build);
+
             PreparationJobs jobs = new();
             using RustyRidersProduct product = new(engine, jobs);
             RidersHost.Driver driver = new(engine, product);
@@ -65,13 +60,31 @@ public sealed class VoxelLevelTests(ITestOutputHelper output)
             Assert.True(voxels.PlacedPropCount > 0, "Expected Voxel Lab .cubeobject props to be placed on alcoves/halls.");
             Assert.DoesNotContain(level.Problems, p => !p.Contains("art/", StringComparison.OrdinalIgnoreCase));
 
-            // Regression check: doorway left wall must expose dressed WallSlot (1) in front with MortarSlot (8) 1 cube behind it.
+            // Tight half-cube seam regression: scan vertically up the doorway left wall AND across the doorway spandrel
+            // above the terracotta arch; both must carry flush WallSlot + WallSeamHSlot courses at the exact same Y rows.
             SpatialHit doorLeft = engine.Spatial.PickVoxel(new(level.Session, new(-12.5f, 2.4f, 14.5f), System.Numerics.Vector3.UnitZ, 20f));
             Assert.True(doorLeft.Present, "Expected doorway left wall ray to hit masonry.");
-            VoxelReadout frontCell = engine.Voxel.Read(new(level.Session, new VoxelAddress(doorLeft.VoxelX, doorLeft.VoxelY, doorLeft.VoxelZ)));
-            VoxelReadout backingCell = engine.Voxel.Read(new(level.Session, new VoxelAddress(doorLeft.VoxelX, doorLeft.VoxelY, doorLeft.VoxelZ + 1)));
-            Assert.Equal((uint)VoxelGeometry.WallSlot, frontCell.MaterialSlot);
-            Assert.Equal((uint)VoxelGeometry.MortarSlot, backingCell.MaterialSlot);
+            List<long> wallSeamRows = [];
+            for (long vy = 16; vy < 96; vy++)
+            {
+                uint slot = engine.Voxel.Read(new(level.Session, new VoxelAddress(doorLeft.VoxelX, vy, doorLeft.VoxelZ))).MaterialSlot;
+                if (slot is VoxelGeometry.WallSeamHSlot or VoxelGeometry.WallSeamCrossSlot) wallSeamRows.Add(vy);
+            }
+            Assert.NotEmpty(wallSeamRows);
+
+            // Check the doorway spandrel above the arch along the same Z plane: every course above the arch apex
+            // must also carry flush horizontal seams so mortar lines run continuously right up to the arch ring.
+            int spandrelSeamHits = 0;
+            for (long vx = doorLeft.VoxelX - 64; vx <= doorLeft.VoxelX + 64; vx++)
+            {
+                foreach (long vy in wallSeamRows)
+                {
+                    if (vy < 58) continue;
+                    uint slot = engine.Voxel.Read(new(level.Session, new VoxelAddress(vx, vy, doorLeft.VoxelZ))).MaterialSlot;
+                    if (slot is VoxelGeometry.WallSeamHSlot or VoxelGeometry.WallSeamCrossSlot) spandrelSeamHits++;
+                }
+            }
+            Assert.True(spandrelSeamHits > 40, $"Expected continuous horizontal seam courses across doorway spandrel, found {spandrelSeamHits} cubes.");
 
             // Shoot straight down into the walkable floor at SpawnFeet: must NEVER carve pits below y = 0, only scorch.
             System.Numerics.Vector3 floorHit = new(level.SpawnFeet.X, 0f, level.SpawnFeet.Z);
@@ -86,7 +99,14 @@ public sealed class VoxelLevelTests(ITestOutputHelper output)
 
             // Step gameplay physics/upkeep cleanly after the strike.
             for (int i = 0; i < 6; i++) level.Step(1f / 60f);
-            output.WriteLine($"Placed props={voxels.PlacedPropCount}, wallFront={frontCell.MaterialSlot}, wallBack={backingCell.MaterialSlot}, wallImpact=({wallImpact.ChippedCubes} chipped, {wallImpact.ScorchedCubes} scorched), floorImpact=({floorImpact.ChippedCubes} chipped, {floorImpact.ScorchedCubes} scorched)");
+
+            // Worlds without a voxel recipe yet (e.g. LavaMap) fall back cleanly with no spurious problem entry.
+            product.Scenes.GoTo("LavaMap", "LevelLayout 3", 1);
+            Assert.NotNull(product.Scenes.Level);
+            Assert.True(product.Scenes.Level.Playable);
+            Assert.DoesNotContain(product.Scenes.Level.Problems, p => !p.Contains("art/", StringComparison.OrdinalIgnoreCase));
+
+            output.WriteLine($"Placed props={voxels.PlacedPropCount}, wallSeamRows=[{string.Join(',', wallSeamRows)}], spandrelSeamHits={spandrelSeamHits}, wallImpact=({wallImpact.ChippedCubes} chipped, {wallImpact.ScorchedCubes} scorched), floorImpact=({floorImpact.ChippedCubes} chipped, {floorImpact.ScorchedCubes} scorched)");
         });
     }
 

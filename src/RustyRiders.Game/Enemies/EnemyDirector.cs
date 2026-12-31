@@ -9,6 +9,7 @@ using RustyWorlds.Actors;
 using RustyWorlds.Between;
 using RustyWorlds.Developing;
 using RustyWorlds.Noticing;
+using RustyWorlds.Places;
 using RustyWorlds.Walking;
 
 namespace RustyRiders.Game.Enemies;
@@ -414,18 +415,7 @@ internal sealed class EnemyDirector : IDisposable
         }
         float dt = MathF.Max(1e-4f, seconds);
         Vector3 externalVelocity = delta / dt + knockback;
-        CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(
-            session,
-            enemy.Centre,
-            enemy.Motion,
-            default,
-            ReadOnlyMemory<CharacterObstacle>.Empty,
-            ReadOnlyMemory<CharacterMeshInstance>.Empty,
-            bodies[enemy.Kind.Id],
-            new CharacterControllerCommand(Vector2.Zero, enemy.Yaw, false, false, false, externalVelocity, Vector3.Zero, dt, ++enemy.Sequence)));
-        enemy.Centre = receipt.Transform.Translation;
-        enemy.Motion = receipt.Motion;
-        actors.SyncTransform(enemy.ActorId, enemy.Feet, enemy.Yaw);
+        ApplyCharacterStep(enemy, new CharacterControllerCommand(Vector2.Zero, enemy.Yaw, false, false, false, externalVelocity, Vector3.Zero, dt, ++enemy.Sequence), dt);
     }
 
     /// <summary>Enemies (as their models, or boxes) and retained corpses projected from <see cref="LevelRoster"/>, and enemy shots from <see cref="Strikes"/>.</summary>
@@ -957,12 +947,70 @@ internal sealed class EnemyDirector : IDisposable
         Vector3 externalVelocity = enemy.Stats.Effects.KnockbackVelocity(enemy.Feet);
         if (push.LengthSquared() > 1e-10f && seconds > 1e-5f)
             externalVelocity += push / seconds;
-        CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(session!, enemy.Centre, enemy.Motion, default,
-            ReadOnlyMemory<CharacterObstacle>.Empty, ReadOnlyMemory<CharacterMeshInstance>.Empty, bodies[enemy.Kind.Id],
-            new CharacterControllerCommand(movement, heading, false, false, false, externalVelocity, Vector3.Zero,
-                seconds, ++enemy.Sequence)));
-        enemy.Centre = receipt.Transform.Translation;
-        enemy.Motion = receipt.Motion;
+        ApplyCharacterStep(enemy, new CharacterControllerCommand(movement, heading, false, false, false, externalVelocity, Vector3.Zero,
+            seconds, ++enemy.Sequence), seconds);
+    }
+
+    private void ApplyCharacterStep(Enemy enemy, CharacterControllerCommand command, float seconds)
+    {
+        CharacterControllerConfig body = bodies[enemy.Kind.Id];
+        try
+        {
+            CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(session!, enemy.Centre, enemy.Motion, default,
+                ReadOnlyMemory<CharacterObstacle>.Empty, ReadOnlyMemory<CharacterMeshInstance>.Empty, body, command));
+            enemy.Centre = receipt.Transform.Translation;
+            enemy.Motion = receipt.Motion;
+            actors?.SyncTransform(enemy.ActorId, enemy.Feet, enemy.Yaw);
+        }
+        catch (EngineCallException failure) when (BodyRecovery.IsUnresolvedPenetration(failure))
+        {
+            RecoverEnemyPenetration(enemy, body, seconds);
+        }
+    }
+
+    private void RecoverEnemyPenetration(Enemy enemy, CharacterControllerConfig body, float seconds)
+    {
+        float halfH = enemy.Kind.Look.Size[1] * .5f;
+        float dt = MathF.Max(1e-4f, seconds);
+        Vector3 baseFeet = enemy.Feet;
+        Vector3[] probes =
+        [
+            new(0.45f, 0f, 0f), new(-0.45f, 0f, 0f), new(0f, 0f, 0.45f), new(0f, 0f, -0.45f),
+            new(0.90f, 0f, 0f), new(-0.90f, 0f, 0f), new(0f, 0f, 0.90f), new(0f, 0f, -0.90f),
+            new(0.65f, 0f, 0.65f), new(-0.65f, 0f, 0.65f), new(0.65f, 0f, -0.65f), new(-0.65f, 0f, -0.65f),
+        ];
+
+        for (int i = 0; i <= probes.Length; i++)
+        {
+            Vector3 candidateFeet;
+            if (i < probes.Length)
+            {
+                candidateFeet = baseFeet + probes[i];
+            }
+            else if (NearestWalkable(baseFeet) is Vector3 snapped)
+            {
+                candidateFeet = snapped;
+            }
+            else
+            {
+                break;
+            }
+            Vector3 centre = candidateFeet + Vector3.UnitY * (halfH + 0.05f);
+            try
+            {
+                CharacterStepReceipt receipt = engine.Spatial.ProposeCharacterStep(new CharacterStepRequest(session!, centre, default, default,
+                    ReadOnlyMemory<CharacterObstacle>.Empty, ReadOnlyMemory<CharacterMeshInstance>.Empty, body,
+                    new CharacterControllerCommand(Vector2.Zero, enemy.Yaw, false, false, false, Vector3.Zero, Vector3.Zero, dt, ++enemy.Sequence)));
+                enemy.Centre = receipt.Transform.Translation;
+                enemy.Motion = receipt.Motion;
+                actors?.SyncTransform(enemy.ActorId, enemy.Feet, enemy.Yaw);
+                return;
+            }
+            catch (EngineCallException retry) when (BodyRecovery.IsUnresolvedPenetration(retry))
+            {
+            }
+        }
+        enemy.Motion = default;
         actors?.SyncTransform(enemy.ActorId, enemy.Feet, enemy.Yaw);
     }
 

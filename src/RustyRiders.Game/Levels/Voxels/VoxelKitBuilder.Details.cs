@@ -247,26 +247,40 @@ internal sealed partial class VoxelKitBuilder
             }
         }
 
-        // Dressed shaft with recessed dark Mortar rustication joints every 10 cubes (62.5 cm) and staggered vertical
-        // mortar joints on alternate courses so terracotta corner piers and hall columns read with bold comic outlines.
+        // Dressed shaft with tight flush half-cube rustication courses every 10 cubes (62.5 cm) and staggered vertical
+        // brick joints on alternate courses so terracotta corner piers and hall columns match the wall mortar width.
         float shaftHalf = column.Width / 2;
         FillOriented(at, side, front, -shaftHalf, shaftHalf, -shaftHalf, shaftHalf, plinthTop, shaftTop, shaftSlot);
-        if (column.Stones)
+        if (column.Stones && shaftSlot is TrimSlot or WallSlot)
         {
-            float insetHalf = MathF.Max(voxelSize * 2, shaftHalf - voxelSize);
+            ushort seamH = shaftSlot == TrimSlot ? TrimSeamHSlot : WallSeamHSlot;
+            ushort seamV = shaftSlot == TrimSlot ? TrimSeamVSlot : WallSeamVSlot;
+            ushort seamCross = shaftSlot == TrimSlot ? TrimSeamCrossSlot : WallSeamCrossSlot;
+            float inner = MathF.Max(voxelSize, shaftHalf - voxelSize);
             int course = 0;
             for (int y = plinthTop + 10; y < shaftTop - 4; y += 10, course++)
             {
-                CarveOriented(at, side, front, -shaftHalf, shaftHalf, -shaftHalf, shaftHalf, y, y + 1);
-                FillOriented(at, side, front, -insetHalf, insetHalf, -insetHalf, insetHalf, y, y + 1, MortarSlot);
+                // Flush horizontal course ring on the outer 1-cube skin of the column.
+                ReplaceOrientedSlot(at, side, front, -shaftHalf, shaftHalf, -shaftHalf, -inner, y, y + 1, shaftSlot, seamH);
+                ReplaceOrientedSlot(at, side, front, -shaftHalf, shaftHalf, inner, shaftHalf, y, y + 1, shaftSlot, seamH);
+                ReplaceOrientedSlot(at, side, front, -shaftHalf, -inner, -shaftHalf, shaftHalf, y, y + 1, shaftSlot, seamH);
+                ReplaceOrientedSlot(at, side, front, inner, shaftHalf, -shaftHalf, shaftHalf, y, y + 1, shaftSlot, seamH);
 
-                // Staggered vertical mortar seam on each face of the course above.
+                // Staggered vertical mortar seam on each face of the course above (safely away from column corners).
                 int yNext = Math.Min(shaftTop, y + 10);
-                float off = (course & 1) == 0 ? 0f : shaftHalf * .42f;
-                CarveOriented(at, side, front, off - voxelSize * .5f, off + voxelSize * .5f, -shaftHalf, shaftHalf, y + 1, yNext);
-                FillOriented(at, side, front, off - voxelSize * .5f, off + voxelSize * .5f, -insetHalf, insetHalf, y + 1, yNext, MortarSlot);
-                CarveOriented(at, side, front, -shaftHalf, shaftHalf, -off - voxelSize * .5f, -off + voxelSize * .5f, y + 1, yNext);
-                FillOriented(at, side, front, -insetHalf, insetHalf, -off - voxelSize * .5f, -off + voxelSize * .5f, y + 1, yNext, MortarSlot);
+                float off = (course & 1) == 0 ? 0f : MathF.Min(shaftHalf * .38f, inner - voxelSize * 1.5f);
+                if (MathF.Abs(off) < inner - voxelSize)
+                {
+                    ReplaceOrientedSlot(at, side, front, off - voxelSize * .5f, off + voxelSize * .5f, -shaftHalf, -inner, y, y + 1, seamH, seamCross);
+                    ReplaceOrientedSlot(at, side, front, off - voxelSize * .5f, off + voxelSize * .5f, inner, shaftHalf, y, y + 1, seamH, seamCross);
+                    ReplaceOrientedSlot(at, side, front, off - voxelSize * .5f, off + voxelSize * .5f, -shaftHalf, -inner, y + 1, yNext, shaftSlot, seamV);
+                    ReplaceOrientedSlot(at, side, front, off - voxelSize * .5f, off + voxelSize * .5f, inner, shaftHalf, y + 1, yNext, shaftSlot, seamV);
+
+                    ReplaceOrientedSlot(at, side, front, -shaftHalf, -inner, -off - voxelSize * .5f, -off + voxelSize * .5f, y, y + 1, seamH, seamCross);
+                    ReplaceOrientedSlot(at, side, front, inner, shaftHalf, -off - voxelSize * .5f, -off + voxelSize * .5f, y, y + 1, seamH, seamCross);
+                    ReplaceOrientedSlot(at, side, front, -shaftHalf, -inner, -off - voxelSize * .5f, -off + voxelSize * .5f, y + 1, yNext, shaftSlot, seamV);
+                    ReplaceOrientedSlot(at, side, front, inner, shaftHalf, -off - voxelSize * .5f, -off + voxelSize * .5f, y + 1, yNext, shaftSlot, seamV);
+                }
             }
         }
 

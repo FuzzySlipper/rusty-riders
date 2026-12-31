@@ -24,14 +24,15 @@ internal sealed record LevelData(GeneratorSettings Generator, TileKindTemplate[]
 }
 
 /// <summary>
-/// Which layout, tileset and seed to stamp, from content/level.json. The build
-/// is <c>tiles</c> (the old tile art), <c>shells</c> (an extracted implicit field), <c>sweeps</c> (swept UV-mapped
-/// meshes) or <c>kit</c> (a world's parametric kit over the room plan, <see cref="Kit.KitRecipe"/>). Shells and sweeps
-/// keep the tile art's props and follow <see cref="ShellDefinition"/>, whose floor texture <see cref="FloorTexture"/>
-/// may replace by id.
+/// Which layout, tileset and seed to stamp, from content/level.json. The build defaults to <c>voxels</c> (small-cube
+/// Engine voxels over the room plan with half-cube relief and breakable props, falling back to <c>kit</c> or
+/// <c>tiles</c> for worlds without a voxel recipe yet), and can also select <c>kit</c> (parametric meshes over the room
+/// plan, <see cref="Kit.KitRecipe"/>), <c>tiles</c> (the old tile art), <c>shells</c> (extracted implicit field), or
+/// <c>sweeps</c> (swept UV-mapped meshes). Shells and sweeps keep the tile art's props and follow
+/// <see cref="ShellDefinition"/>, whose floor texture <see cref="FloorTexture"/> may replace by id.
 /// </summary>
 internal sealed record LevelSettings(string ArtRoot, string Tileset, string Layout, int Seed, float WallHeight,
-    float[] BackgroundColor, string Build = LevelSettings.TilesBuild, string? FloorTexture = null)
+    float[] BackgroundColor, string Build = LevelSettings.VoxelsBuild, string? FloorTexture = null)
 {
     internal const string TilesBuild = "tiles";
     internal const string ShellsBuild = "shells";

@@ -1,18 +1,17 @@
 // French-comic cel shader for small-cube voxel architecture (StoneRoadMap voxel build).
 //
 // Combines Direction B's three-band graphic cel lighting (matching shaders/stone-faces.wgsl) with
-// LOD-aware per-cube and ashlar-patch tonal variation and cool indigo-slate crevice occlusion from
-// Engine vertex occlusion (Voxel.ConfigureVertexOcclusion).
-//
-// A voxel surface's uv is measured in cubes and `surface.cube_width` gives the current LOD width in
-// cells, so per-cube and per-patch tones fade out smoothly before sub-pixel aliasing can sparkle.
-// Materials with zero cube/patch tone (such as selective clamped high-res wall murals) keep their
-// painted texture crisp while sharing the exact same three-band comic lighting.
+// LOD-aware per-cube and ashlar-patch tonal variation, cool indigo-slate crevice occlusion from
+// Engine vertex occlusion (Voxel.ConfigureVertexOcclusion), and optional half-cube mortar seam
+// bands (2.5-3.1 cm crisp dark mortar recessed into one half of a 6.25 cm seam voxel).
 //
 // material.parameters[0]: x per-cube tone amplitude, y per-patch tone amplitude, z cavity grime strength, w seed.
 // material.parameters[1]: comic cel shading: x strength (0..1; 0 = standard_shade), y shadow cutoff, z highlight cutoff, w softness.
 // material.parameters[2]: comic cel levels: x shadow floor, y calm midtone level, z highlight boost, w cool shadow shift.
-// material.parameters[3]: x patch length (cubes), y patch height (cubes), z odd-cube chance, w odd-cube shade (-dark/+light).
+// material.parameters[3]: x patch length (cubes), y patch height (cubes),
+//                         z >= 0: odd-cube chance (w = odd-cube shade);
+//                         z < 0: half-cube mortar seam: floor(-z) = mask (1 v-band, 2 u-band, 3 both),
+//                                fract(-z) = seam width fraction of 1 cube (e.g. 0.44 = 2.75 cm), w = seam darkness (0..1).
 
 #import rusty::types::Surface
 #import rusty::material::material
@@ -38,6 +37,15 @@ fn course_hash(cell: vec2<f32>, size: vec2<f32>, seed: f32) -> f32 {
     let run = floor(along);
     let borrow = cell_hash(vec2<f32>(run, row), seed + 3.0) * 0.45;
     return cell_hash(vec2<f32>(run - select(0.0, 1.0, fract(along) < borrow), row), seed + 5.0);
+}
+
+fn seam_band(coord: f32, center: f32, half_width: f32, pixel_width: f32) -> f32 {
+    let f = fract(coord);
+    let dist = abs(f - center);
+    // Keep the mortar line crisp up close and at least ~1 px wide at range so joints never break into speckles.
+    let eff_half = max(half_width, min(pixel_width * 0.65, 0.42));
+    let aa = max(pixel_width * 0.75, 0.035);
+    return 1.0 - smoothstep(eff_half - aa, eff_half + aa, dist);
 }
 
 fn comic_shade(surface: Surface) -> vec4<f32> {
@@ -86,8 +94,10 @@ fn comic_shade(surface: Surface) -> vec4<f32> {
 fn shade(surface: Surface) -> vec4<f32> {
     let tones = material.parameters[0];
     let patches = material.parameters[3];
-    // Screen derivatives in uniform control flow for anti-sparkle LOD fade.
-    let across = max(max(fwidth(surface.uv.x), fwidth(surface.uv.y)), 1e-4);
+    // Screen derivatives in uniform control flow for anti-sparkle LOD fade and crisp seam anti-aliasing.
+    let du = max(fwidth(surface.uv.x), 1e-4);
+    let dv = max(fwidth(surface.uv.y), 1e-4);
+    let across = max(du, dv);
 
     var lit = surface;
     var color = surface.base.rgb;
@@ -110,6 +120,25 @@ fn shade(surface: Surface) -> vec4<f32> {
         // Cool-dark / warm-pale tonal nudge so dressed stone stays painterly rather than noisy.
         let tint = select(vec3<f32>(0.90, 0.90, 1.06), vec3<f32>(1.04, 1.01, 0.96), tone > 0.0);
         color *= mix(vec3<f32>(1.0), tint, min(abs(tone) * 2.2, 1.0)) * max(1.0 + tone, 0.2);
+    }
+
+    // Tight half-cube mortar seam band (2.5-3.1 cm crisp dark mortar recessed into the [0.5..1.0) half of a 6.25 cm voxel).
+    if patches.z < -0.5 {
+        let encoded = -patches.z;
+        let seam_axis = floor(encoded);
+        let half_w = clamp(fract(encoded) * 0.5, 0.08, 0.48);
+        let center = 0.75;
+        var in_seam = 0.0;
+        if seam_axis < 1.5 || seam_axis > 2.5 {
+            in_seam = max(in_seam, seam_band(surface.uv.y, center, half_w, dv));
+        }
+        if seam_axis > 1.5 {
+            in_seam = max(in_seam, seam_band(surface.uv.x, center, half_w, du));
+        }
+        let mortar_color = vec3<f32>(0.042, 0.038, 0.072);
+        let weight = clamp(in_seam * clamp(patches.w, 0.0, 1.0), 0.0, 1.0);
+        color = mix(color, mortar_color, weight);
+        lit.occlusion *= mix(1.0, 0.42, weight);
     }
 
     // Cool indigo-slate cavity grime in cube corners and recessed relief seams.

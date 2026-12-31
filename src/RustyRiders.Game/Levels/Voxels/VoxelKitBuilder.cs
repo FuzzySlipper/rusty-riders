@@ -32,6 +32,16 @@ internal sealed class VoxelGeometry
     internal const ushort WaxSlot = 11;
     internal const ushort FlameSlot = 12;
     internal const ushort CeramicSlot = 13;
+    internal const ushort WallSeamHSlot = 14;
+    internal const ushort WallSeamVSlot = 15;
+    internal const ushort WallSeamCrossSlot = 16;
+    internal const ushort FloorSeamXSlot = 17;
+    internal const ushort FloorSeamZSlot = 18;
+    internal const ushort FloorSeamCrossSlot = 19;
+    internal const ushort PlinthSeamVSlot = 20;
+    internal const ushort TrimSeamHSlot = 21;
+    internal const ushort TrimSeamVSlot = 22;
+    internal const ushort TrimSeamCrossSlot = 23;
 
     internal VoxelGeometry(
         VoxelChunkData[] chunks,
@@ -83,6 +93,16 @@ internal sealed partial class VoxelKitBuilder
     private const ushort RunnerSlot = VoxelGeometry.RunnerSlot;
     private const ushort RecessSlot = VoxelGeometry.RecessSlot;
     private const ushort MortarSlot = VoxelGeometry.MortarSlot;
+    private const ushort WallSeamHSlot = VoxelGeometry.WallSeamHSlot;
+    private const ushort WallSeamVSlot = VoxelGeometry.WallSeamVSlot;
+    private const ushort WallSeamCrossSlot = VoxelGeometry.WallSeamCrossSlot;
+    private const ushort FloorSeamXSlot = VoxelGeometry.FloorSeamXSlot;
+    private const ushort FloorSeamZSlot = VoxelGeometry.FloorSeamZSlot;
+    private const ushort FloorSeamCrossSlot = VoxelGeometry.FloorSeamCrossSlot;
+    private const ushort PlinthSeamVSlot = VoxelGeometry.PlinthSeamVSlot;
+    private const ushort TrimSeamHSlot = VoxelGeometry.TrimSeamHSlot;
+    private const ushort TrimSeamVSlot = VoxelGeometry.TrimSeamVSlot;
+    private const ushort TrimSeamCrossSlot = VoxelGeometry.TrimSeamCrossSlot;
 
     private readonly RoomPlan plan;
     private readonly KitRecipe kit;

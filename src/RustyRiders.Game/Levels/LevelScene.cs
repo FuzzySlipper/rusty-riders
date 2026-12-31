@@ -68,7 +68,7 @@ internal sealed partial class LevelScene : IWalkScene
         bool useVoxels = settings.Build == LevelSettings.VoxelsBuild && voxelKit is not null && blueprint.Voxels is not null;
         if (settings.Build == LevelSettings.VoxelsBuild && !useVoxels)
         {
-            problems.Add($"no content/levels/voxels/{data.Tileset.Id}.json (or kit): stamped the tiles instead");
+            // Voxels is the standard default build; worlds without a voxel recipe yet fall back cleanly to kit or tiles.
         }
         else if (settings.Build == LevelSettings.KitBuild)
         {

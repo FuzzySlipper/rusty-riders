@@ -1,8 +1,9 @@
 {
   "artRoot": "art",
-  "tileset": "LavaMap",
+  "tileset": "StoneRoadMap",
   "layout": "LevelLayout 3",
   "seed": 1,
   "wallHeight": 8,
-  "backgroundColor": [0.18, 0.12, 0.1]
+  "backgroundColor": [0.03, 0.028, 0.048],
+  "build": "voxels"
 }

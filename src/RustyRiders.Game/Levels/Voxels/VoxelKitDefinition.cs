@@ -85,14 +85,16 @@ internal sealed record VoxelSurfaces(
     }
 }
 
-/// <summary>Course heights and stone block widths for two-material (dressed stone + distinct mortar) masonry.</summary>
+/// <summary>Course heights, stone widths, and tight half-cube mortar seam parameters for two-material masonry.</summary>
 internal sealed record VoxelMasonryDefinition(
     float MinCourseMetres,
     float MaxCourseMetres,
     float MinStoneMetres,
     float MaxStoneMetres,
     float FloorSlabMetres,
-    float LedgeBlockMetres)
+    float LedgeBlockMetres,
+    float SeamWidthFraction = 0.44f,
+    float SeamDarkness = 0.94f)
 {
     internal void Validate(string path)
     {
@@ -102,6 +104,8 @@ internal sealed record VoxelMasonryDefinition(
         Authored.Require(MaxStoneMetres >= MinStoneMetres, path, "masonry.maxStoneMetres", "must be >= minStoneMetres.");
         Authored.Positive(path, "masonry.floorSlabMetres", FloorSlabMetres);
         Authored.Positive(path, "masonry.ledgeBlockMetres", LedgeBlockMetres);
+        Authored.Require(SeamWidthFraction is > 0.05f and <= 1.0f, path, "masonry.seamWidthFraction", "must be in (0.05, 1.0].");
+        Authored.Require(SeamDarkness is >= 0f and <= 1f, path, "masonry.seamDarkness", "must be in [0, 1].");
     }
 }
 

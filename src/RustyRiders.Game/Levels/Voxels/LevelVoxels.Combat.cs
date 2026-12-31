@@ -35,6 +35,16 @@ internal sealed partial class LevelVoxels
         new(VoxelGeometry.WaxSlot, 900f),
         new(VoxelGeometry.FlameSlot, 50f),
         new(VoxelGeometry.CeramicSlot, 1800f),
+        new(VoxelGeometry.WallSeamHSlot, 2350f),
+        new(VoxelGeometry.WallSeamVSlot, 2350f),
+        new(VoxelGeometry.WallSeamCrossSlot, 2300f),
+        new(VoxelGeometry.FloorSeamXSlot, 2450f),
+        new(VoxelGeometry.FloorSeamZSlot, 2450f),
+        new(VoxelGeometry.FloorSeamCrossSlot, 2400f),
+        new(VoxelGeometry.PlinthSeamVSlot, 2450f),
+        new(VoxelGeometry.TrimSeamHSlot, 2050f),
+        new(VoxelGeometry.TrimSeamVSlot, 2050f),
+        new(VoxelGeometry.TrimSeamCrossSlot, 2000f),
     ];
 
     private static readonly KnockMatter[] MatterKnocks =
@@ -59,6 +69,13 @@ internal sealed partial class LevelVoxels
         new(VoxelGeometry.CeramicSlot, 1.0f, 1.25f, 3.5f, 0.42f, 0.65f, 0.70f),
         new(VoxelGeometry.IronSlot, 0.75f, 0.85f, 3.8f, 0.30f, 0.75f, 0.30f),
         new(VoxelGeometry.WaxSlot, 0.85f, 1.10f, 2.6f, 0.25f, 0.80f, 0.60f),
+        new(VoxelGeometry.WallSeamHSlot, 0.85f, 1.0f, 3.1f, 0.35f, 0.76f, 0.48f),
+        new(VoxelGeometry.WallSeamVSlot, 0.85f, 1.0f, 3.1f, 0.35f, 0.76f, 0.48f),
+        new(VoxelGeometry.WallSeamCrossSlot, 0.80f, 0.98f, 3.0f, 0.32f, 0.78f, 0.50f),
+        new(VoxelGeometry.PlinthSeamVSlot, 0.85f, 0.95f, 3.3f, 0.32f, 0.78f, 0.48f),
+        new(VoxelGeometry.TrimSeamHSlot, 0.90f, 1.05f, 3.1f, 0.38f, 0.70f, 0.52f),
+        new(VoxelGeometry.TrimSeamVSlot, 0.90f, 1.05f, 3.1f, 0.38f, 0.70f, 0.52f),
+        new(VoxelGeometry.TrimSeamCrossSlot, 0.88f, 1.02f, 3.0f, 0.36f, 0.72f, 0.54f),
     ];
 
     private DynamicsWorld? dynamics;

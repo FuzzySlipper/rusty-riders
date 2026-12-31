@@ -1028,11 +1028,11 @@ public sealed class StrikesCombatTests
             {
                 foreach (Vector3 dir in dirs)
                 {
-                    if (level.Navigation.Nearest(seed + dir * offset) is not Vector3 a) continue;
+                    if (level.Navigation.Nearest(seed + dir * offset) is not Vector3 a || MathF.Abs(a.Y) > 0.25f) continue;
                     foreach (float gap in new[] { 2.0f, 2.8f, 3.6f, 4.2f })
                     {
                         if (gap > maxDistance) continue;
-                        if (level.Navigation.Nearest(a + dir * gap) is not Vector3 b) continue;
+                        if (level.Navigation.Nearest(a + dir * gap) is not Vector3 b || MathF.Abs(b.Y) > 0.25f) continue;
                         float dist = Vector2.Distance(new(a.X, a.Z), new(b.X, b.Z));
                         if (dist > maxDistance || dist < 1.2f) continue;
                         Vector3 from = a + Vector3.UnitY * 1.0f;

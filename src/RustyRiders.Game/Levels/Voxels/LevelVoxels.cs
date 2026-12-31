@@ -216,11 +216,15 @@ internal sealed partial class LevelVoxels : IGeneratedLevel
             (VoxelGeometry.ScorchedSlot, s.Scorched, 167f),
         ];
 
-        List<VoxelSceneMaterialBinding> bindings = new(entries.Length + 4);
+        List<VoxelSceneMaterialBinding> bindings = new(entries.Length + 14);
+        Dictionary<uint, (RenderResourceReference Albedo, RenderResourceReference Normal, VoxelSurfaceDefinition Def, float Seed)> baseTextures = [];
         for (int i = 0; i < entries.Length; i++)
         {
             (uint slot, VoxelSurfaceDefinition def, float seed) = entries[i];
-            Material mat = CreateVoxelMaterial(shader, def, seed, TextureWrap.Repeat, ScaleForMetres(def.Metres), Vector2.Zero);
+            RenderResourceReference albedo = OpenTexture(def.Albedo, TextureColorSpace.Srgb, TextureWrap.Repeat);
+            RenderResourceReference normal = def.Normal is { } n ? OpenTexture(n, TextureColorSpace.Linear, TextureWrap.Repeat) : default;
+            baseTextures[slot] = (albedo, normal, def, seed);
+            Material mat = CreateVoxelMaterial(shader, def, seed, albedo, normal, ScaleForMetres(def.Metres), Vector2.Zero, Vector4.Zero);
             if (def.Relief is { } relief)
                 engine.Graphics.SetCubeRelief(new CubeReliefRequest(mat, relief.Ascii, relief.Border, relief.Wear));
             bindings.Add(new VoxelSceneMaterialBinding(slot, mat));
@@ -231,6 +235,32 @@ internal sealed partial class LevelVoxels : IGeneratedLevel
         bindings.Add(new VoxelSceneMaterialBinding(VoxelGeometry.WaxSlot, CreateSolidPropMaterial(shader, new Color(.84f, .78f, .62f, 1), .82f, 0f, Vector3.Zero, 0f, 197f)));
         bindings.Add(new VoxelSceneMaterialBinding(VoxelGeometry.FlameSlot, CreateSolidPropMaterial(shader, new Color(1f, .78f, .28f, 1), .40f, 0f, new Vector3(1f, .66f, .18f), 2.8f, 211f)));
         bindings.Add(new VoxelSceneMaterialBinding(VoxelGeometry.CeramicSlot, CreateSolidPropMaterial(shader, new Color(.64f, .42f, .31f, 1), .78f, 0f, Vector3.Zero, 0f, 227f)));
+
+        // Flush half-cube mortar seam variants (2.75-3.125 cm recessed relief + comic mortar band) reusing parent textures.
+        float seamWidth = recipe.Masonry?.SeamWidthFraction ?? 0.44f;
+        float seamDark = recipe.Masonry?.SeamDarkness ?? 0.94f;
+        (uint Slot, uint Parent, float Axis)[] seamSlots =
+        [
+            (VoxelGeometry.WallSeamHSlot, VoxelGeometry.WallSlot, 1f),
+            (VoxelGeometry.WallSeamVSlot, VoxelGeometry.WallSlot, 2f),
+            (VoxelGeometry.WallSeamCrossSlot, VoxelGeometry.WallSlot, 3f),
+            (VoxelGeometry.FloorSeamXSlot, VoxelGeometry.FloorSlot, 2f),
+            (VoxelGeometry.FloorSeamZSlot, VoxelGeometry.FloorSlot, 1f),
+            (VoxelGeometry.FloorSeamCrossSlot, VoxelGeometry.FloorSlot, 3f),
+            (VoxelGeometry.PlinthSeamVSlot, VoxelGeometry.PlinthSlot, 2f),
+            (VoxelGeometry.TrimSeamHSlot, VoxelGeometry.TrimSlot, 1f),
+            (VoxelGeometry.TrimSeamVSlot, VoxelGeometry.TrimSlot, 2f),
+            (VoxelGeometry.TrimSeamCrossSlot, VoxelGeometry.TrimSlot, 3f),
+        ];
+        foreach ((uint slot, uint parent, float axis) in seamSlots)
+        {
+            (RenderResourceReference albedo, RenderResourceReference normal, VoxelSurfaceDefinition def, float seed) = baseTextures[parent];
+            Vector4 seamParam = new(axis, seamWidth, 0.75f, seamDark);
+            Material mat = CreateVoxelMaterial(shader, def, seed, albedo, normal, ScaleForMetres(def.Metres), Vector2.Zero, seamParam);
+            string reliefAscii = axis < 1.5f ? "##\n.." : axis < 2.5f ? "#.\n#." : "#.\n..";
+            engine.Graphics.SetCubeRelief(new CubeReliefRequest(mat, reliefAscii, 0, 0.08f));
+            bindings.Add(new VoxelSceneMaterialBinding(slot, mat));
+        }
 
         List<VoxelSceneFaceMaterialBinding> faces = [];
         if (s.Mural is { } muralDef && murals.Count > 0)
@@ -277,11 +307,9 @@ internal sealed partial class LevelVoxels : IGeneratedLevel
     }
 
     private Material CreateVoxelMaterial(RenderResourceReference shader, VoxelSurfaceDefinition def, float seed,
-        TextureWrap wrap, Vector2 scale, Vector2 offset)
+        RenderResourceReference albedo, RenderResourceReference normal, Vector2 scale, Vector2 offset, Vector4 seam)
     {
-        RenderResourceReference albedo = OpenTexture(def.Albedo, TextureColorSpace.Srgb, wrap);
-        RenderResourceReference normal = def.Normal is { } n ? OpenTexture(n, TextureColorSpace.Linear, wrap) : default;
-        MaterialShader matShader = BuildShader(shader, def, seed);
+        MaterialShader matShader = BuildShader(shader, def, seed, seam);
         MaterialRequest req = new(def.TintColor, albedo, recipe.Roughness, new Color(1, 1, 1, 1),
             Vector3.Zero, 0, false, MaterialAlphaMode.Opaque, .5f, 0, normal, recipe.NormalScale, 0, matShader);
         Material mat = engine.Graphics.CreateMaterial(req with { TextureScale = scale, TextureOffset = offset });
@@ -289,12 +317,14 @@ internal sealed partial class LevelVoxels : IGeneratedLevel
         return mat;
     }
 
-    private MaterialShader BuildShader(RenderResourceReference shader, VoxelSurfaceDefinition def, float seed)
+    private MaterialShader BuildShader(RenderResourceReference shader, VoxelSurfaceDefinition def, float seed, Vector4 seam = default)
     {
         Vector4 p0 = new(def.CubeTone, def.PatchTone, def.CavityGrime, seed);
         Vector4 p1 = recipe.Shading is { } cel ? new(cel.Strength, cel.ShadowCutoff, cel.HighlightCutoff, cel.Softness) : Vector4.Zero;
         Vector4 p2 = recipe.Shading is { } lv ? new(lv.ShadowFloor, lv.MidLevel, lv.HighlightBoost, lv.CoolShadowTint) : Vector4.Zero;
-        Vector4 p3 = new(def.PatchWidthCubes, def.PatchHeightCubes, def.OddChance, def.OddShade);
+        Vector4 p3 = seam.X > 0.5f
+            ? new(def.PatchWidthCubes, def.PatchHeightCubes, -(MathF.Floor(seam.X) + Math.Clamp(seam.Y, 0.1f, 0.9f)), seam.W)
+            : new(def.PatchWidthCubes, def.PatchHeightCubes, def.OddChance, def.OddShade);
         return new MaterialShader(shader, p0, p1, p2, p3);
     }
 
