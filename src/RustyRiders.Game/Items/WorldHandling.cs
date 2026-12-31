@@ -47,10 +47,12 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
     private readonly Action<string> announce;
     private readonly List<Thing> sceneThings = [];
     private readonly List<Use> probeUses = [];
+    private readonly List<(string Id, bool EmptyOpenedCache, float DistanceSq)> nearbyCandidates = [];
     private readonly Dictionary<string, string> thingTitles = new(StringComparer.Ordinal);
     private readonly HeldWay way;
     private readonly Things things;
     private readonly People people;
+    private readonly Doorways doorways;
     private readonly Contents contents;
     private readonly Wearing wearing;
     private readonly Gear gear;
@@ -100,6 +102,7 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
                 : throw new InvalidOperationException($"Unknown dropped thing kind '{kind}'."),
         };
         people = new People(actors.Roster, new BodySize(0.4f, 0.35f), actors.NameOf);
+        doorways = new Doorways(new ClosedWays(), things, people, actors.Barriers, actors.Place);
         contents = new Contents(things, actors.Ledger, actors.Roster, inventory.Containers, inventory.Goods)
         {
             Drop = new Use(RidersGoods.DropVerb, "Drop"),
@@ -186,7 +189,7 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
         packPage = new PackPage(packWords);
         hotbarPage = new HotbarPage();
 
-        pickups.Bind(things, contents, inventory, actors.Place);
+        pickups.Bind(things, contents, doorways, inventory, actors.Place);
     }
 
     internal Things Things => things;
@@ -208,6 +211,10 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
     internal bool HotbarOpen => arranging.IsOpen;
     internal bool AnyScreenOpen => search.IsOpen || arranging.IsOpen;
     internal bool IsUsing => uses.Busy(actors.Player);
+    internal string UnderwayLabel => uses.TryGetUnderway(actors.Player, out Underway at) ? at.Named.Words : "";
+    internal float UnderwayProgress => uses.TryGetUnderway(actors.Player, out Underway at) && at.Takes > 0f
+        ? Math.Clamp(at.Into / at.Takes, 0f, 1f)
+        : 0f;
     internal string LastSaid { get; private set; } = "";
 
     // ISightRules
@@ -252,6 +259,7 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
             LastSaid = used.Why;
         }
         inventory.SyncEquipmentStats();
+        combat.SyncWithInventory();
         pickups.SyncFromThings();
     }
 
@@ -312,10 +320,11 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
         pointing.Look(gaze);
     }
 
-    /// <summary>Advances active uses, container cleanups, and open screen state on admitted world seconds.</summary>
+    /// <summary>Advances active uses, container lids, cleanups, and open screen state on admitted world seconds.</summary>
     internal void StepWorld(float seconds)
     {
         if (disposed) return;
+        doorways.Step(seconds);
         uses.Step(seconds);
         contents.Step();
         pickups.SyncFromThings();
@@ -354,8 +363,23 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
         }
     }
 
-    /// <summary>Opens or closes hotbar arrangement.</summary>
+    /// <summary>Opens or closes hotbar arrangement directly (works from play or pack even when all pack slots are full).</summary>
     internal void ToggleHotbarArrange()
+    {
+        if (arranging.IsOpen)
+        {
+            arranging.Close();
+            LastSaid = "";
+        }
+        else
+        {
+            arranging.Open();
+            LastSaid = "";
+        }
+    }
+
+    /// <summary>Carries the chosen or carried pack item onto the hotbar tray, or opens hotbar arrangement if on an empty place.</summary>
+    internal void SendSelectedToHotbar()
     {
         if (arranging.IsOpen)
         {
@@ -383,44 +407,54 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
         LastSaid = "";
     }
 
-    /// <summary>Whether there is a pointed-at usable thing or underfoot ground pickup ready for the Use control.</summary>
-    internal bool CanUseInWorld(Vector3 feet) =>
-        (pointing.At is not null && pointing.Offered.Count > 0 && pointing.InHand == InHand.Yes)
-        || pickups.UnderfootPickupId(feet) is not null
-        || pickups.NearbyCacheId(feet) is not null;
+    /// <summary>Whether there is a pointed-at usable thing or nearby eligible cache/pickup ready for the Use control.</summary>
+    internal bool CanUseInWorld(Vector3 feet) => ResolveWorldUse(feet) is not null;
 
     /// <summary>Crosshair prompt for whatever the E / Use control would activate now.</summary>
-    internal string Prompt(Vector3 feet)
-    {
-        if (AnyScreenOpen) return "";
-        if (pointing.At is Usable at && pointing.Offered.Count > 0 && pointing.InHand == InHand.Yes)
-            return pointing.Offered[0].Words;
-        return pickups.Prompt(feet);
-    }
+    internal string Prompt(Vector3 feet) =>
+        AnyScreenOpen ? "" : ResolveWorldUse(feet)?.Offered.Words ?? "";
 
-    /// <summary>Executes the single E / Use control through <see cref="UseKey"/> and <see cref="Pointing"/> (with underfoot fallback).</summary>
+    /// <summary>Executes the single E / Use control on the exact target and offered use resolved by <see cref="ResolveWorldUse"/>.</summary>
     internal Refusal? UseInWorld(Vector3 feet)
     {
-        if (pointing.At is Usable at && pointing.Offered.Count > 0 && pointing.InHand == InHand.Yes)
+        if (ResolveWorldUse(feet) is not { } target)
+            return new Refusal(RefusalKind.TooFar, "Nothing in reach to use.");
+        Refusal? refusal;
+        if (target.FromPointing)
         {
-            Refusal? refusal = useKey.Update(true, 0f);
+            refusal = useKey.Update(true, 0f);
             useKey.Update(false, 0f);
-            if (refusal is not null) LastSaid = refusal.Why;
-            return refusal;
         }
-        if (pickups.UnderfootPickupId(feet) is string pickupId)
+        else
         {
-            Refusal? refusal = uses.Begin(actors.Player, pickupId, Pickups.TakeWholeVerb.Name);
-            if (refusal is not null) LastSaid = refusal.Why;
-            return refusal;
+            refusal = uses.Begin(actors.Player, target.ThingId, target.Offered.Verb.Name);
         }
-        if (pickups.NearbyCacheId(feet) is string cacheId)
+        if (refusal is not null) LastSaid = refusal.Why;
+        return refusal;
+    }
+
+    /// <summary>
+    /// Resolves the single target and offered <see cref="Use"/> through Handling for prompt, eligibility and activation:
+    /// crosshair <see cref="Pointing"/> first, then nearest reachable underfoot/nearby thing offered by <see cref="Uses"/>.
+    /// </summary>
+    private (string ThingId, Use Offered, bool FromPointing)? ResolveWorldUse(Vector3 feet)
+    {
+        if (pointing.At is Usable at && pointing.Offered.Count > 0 && pointing.InHand == InHand.Yes)
+            return (at.Id, pointing.Offered[0], true);
+
+        pickups.CollectNearbyCandidates(feet, nearbyCandidates);
+        for (int i = 0; i < nearbyCandidates.Count; i++)
         {
-            Refusal? refusal = uses.Begin(actors.Player, cacheId, Pickups.SearchVerb.Name);
-            if (refusal is not null) LastSaid = refusal.Why;
-            return refusal;
+            (string id, bool emptyOpenedCache, _) = nearbyCandidates[i];
+            if (emptyOpenedCache) continue;
+            if (!things.TryGet(id, out Usable usable) || uses.Reaches(actors.Player, usable) != InHand.Yes) continue;
+            probeUses.Clear();
+            uses.Of(actors.Player, usable, probeUses);
+            for (int u = 0; u < probeUses.Count; u++)
+                if (probeUses[u].WhyNot is null)
+                    return (id, probeUses[u], false);
         }
-        return new Refusal(RefusalKind.TooFar, "Nothing in reach to use.");
+        return null;
     }
 
     /// <summary>Activates a 1-based hotbar slot through <see cref="Hotbar.Press"/> and <see cref="Playing.Actions"/>.</summary>
@@ -474,6 +508,8 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
                 LastSaid = arranging.PickUp()?.Why ?? "";
             else if (happened.Action == Input.RidersControls.ScreenSort)
                 LastSaid = arranging.Empty()?.Why ?? "";
+            else if (happened.Action == Input.RidersControls.ScreenArrangeHotbar)
+                ToggleHotbarArrange();
             else if (happened.Action == Input.RidersControls.ScreenBack)
                 arranging.Back();
             else
@@ -500,7 +536,7 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
         else if (happened.Action == Input.RidersControls.ScreenFilter)
             search.NextFilter();
         else if (happened.Action == Input.RidersControls.ScreenArrangeHotbar)
-            ToggleHotbarArrange();
+            SendSelectedToHotbar();
         else if (happened.Action == Input.RidersControls.ScreenBack)
             search.Back();
         else
@@ -560,7 +596,7 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
         inventory.Goods.SelectWeapon = null;
         inventory.Goods.ConsumeItem = null;
         inventory.Goods.EquipmentChanged = null;
-        pickups.Bind(null, null, null, "");
+        pickups.Bind(null, null, null, null, "");
 
         // Detach scene parts from the player actor without retiring the persistent player container.
         if (!actors.Disposed && actors.Roster.TryGet(actors.Player, out Actor? playerActor))
@@ -604,12 +640,12 @@ internal sealed class WorldHandling : IUseRules, ISightRules, IDisposable
     private string PackKeysHelp()
     {
         if (!search.IsOpen) return "";
-        StringBuilder sb = new("Arrows/Stick: move · Enter/A: do · Space/X: pick up · Tab/LB: switch side · R: sort · F: filter · U: hotbar · Esc/B: back");
+        StringBuilder sb = new("Arrows/D-pad/Stick: move · Enter/A: do · Space/X: pick up · Tab/LB: switch side · R/RT: sort · F/L3: filter · E/LT: send to hotbar · U/R3: arrange hotbar · Esc/B: back");
         return sb.ToString();
     }
 
     private static string HotbarKeysHelp() =>
-        "Arrows/Stick: move · Enter/Space/A: pick up or place · R: clear slot · Esc/B: back";
+        "Arrows/D-pad/Stick: move · Enter/Space/A/X: pick up or place · R/RT: clear slot · U/R3/Esc/B: back";
 
     private sealed class RangeButtonPart(RangeButtonDefinition definition, Action press) : IOffersUses
     {

@@ -248,7 +248,7 @@ internal sealed class Play : IDisposable
     internal string Prompt(Vector3 feet, Vector3 eye, Vector3 forward)
     {
         handling?.Look(new Gaze(eye, forward));
-        return handling?.Prompt(feet) ?? Pickups.Prompt(feet);
+        return handling?.Prompt(feet) ?? "";
     }
 
     /// <summary>Triggers a combat range console button action and announces its authored notice.</summary>

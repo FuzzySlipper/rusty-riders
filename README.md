@@ -70,7 +70,7 @@ Open the URL printed by the host and click to capture the mouse:
 | G | Switch between the level and the gallery |
 | K | Switch between the level and the combat test range |
 | `` ` `` / F2 | Open developer menu & workbench (`worlds-developer`, with `--live-debug`) |
-| Esc | Close topmost overlay, or open Engine Options menu (Controls/Rebinding, Look, UI Scale, Main Menu) |
+| Esc | Close topmost overlay, or open Engine Options menu (Controls/Rebinding, Look/FOV/Camera Motion, Video, Main Menu) |
 
 The level collides with its ground and walls. In the gallery only the ground
 collides, so fly to see raised floors.

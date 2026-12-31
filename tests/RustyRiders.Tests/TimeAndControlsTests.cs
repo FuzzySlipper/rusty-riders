@@ -756,7 +756,7 @@ public sealed class TimeAndControlsTests
             // Place a medkit pickup directly within reach at the player's feet and record initial inventory count.
             int countBefore = product.Play.Inventory.Ready?.Count ?? 0;
             product.Play.Pickups.Place(product.Play.Items.Item("medkit")!, 1, product.Walker.Feet);
-            Assert.True(product.Play.Pickups.Prompt(product.Walker.Feet).Length > 0);
+            Assert.True(product.Play.Prompt(product.Walker.Feet, product.Walker.EyePosition, product.Walker.Forward).Length > 0);
 
             // Select Rift Blade (blade-slash: 0.45 s = 27 steps), finish swap, and start a swing.
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Digit2), RidersHost.KeyUp(KeyboardControl.Digit2)]);
@@ -774,7 +774,7 @@ public sealed class TimeAndControlsTests
             Assert.True(product.Play.Combat.Busy);
             Assert.False(product.Play.Using);
             Assert.Equal(countBefore, product.Play.Inventory.Ready?.Count ?? 0);
-            Assert.True(product.Play.Pickups.Prompt(product.Walker.Feet).Length > 0);
+            Assert.True(product.Play.Prompt(product.Walker.Feet, product.Walker.EyePosition, product.Walker.Forward).Length > 0);
             Assert.Equal(new Asked("use"), product.Input.Presses.Kept);
 
             // Step without any further press: pickup stays on the ground until recovery finishes, then is taken on the exact first free step.
@@ -786,13 +786,13 @@ public sealed class TimeAndControlsTests
                 if (product.Play.Combat.Busy)
                 {
                     Assert.Equal(countBefore, product.Play.Inventory.Ready?.Count ?? 0);
-                    Assert.True(product.Play.Pickups.Prompt(product.Walker.Feet).Length > 0);
+                    Assert.True(product.Play.Prompt(product.Walker.Feet, product.Walker.EyePosition, product.Walker.Forward).Length > 0);
                     Assert.Equal(new Asked("use"), product.Input.Presses.Kept);
                 }
                 else
                 {
                     Assert.Equal(countBefore + 1, product.Play.Inventory.Ready?.Count ?? 0);
-                    Assert.Equal("", product.Play.Pickups.Prompt(product.Walker.Feet));
+                    Assert.Equal("", product.Play.Prompt(product.Walker.Feet, product.Walker.EyePosition, product.Walker.Forward));
                     Assert.True(product.Play.Using);
                     Assert.Null(product.Input.Presses.Kept);
                     takenOnFirstFreeStep = true;

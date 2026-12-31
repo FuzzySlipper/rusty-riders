@@ -27,7 +27,7 @@ Shared modules mounted from `RustyWorlds` (`src/ui/worlds/`, ignored build copy)
 - `worlds-hotbar` (`HotbarPage` / `Arranging`): compact tray visible alongside the pack and full arrangement mode (`U`).
 - `worlds-loading` (`LoadingPage` / `LoadingScreen`): background level-build progress overlay (next seed, rift travel, rebuild).
 - `worlds-developer` (`MenuDebugModule` + Engine `mountDeveloperShell`): live-debug tabs (`Level`, `Combat range`, `Chase & combat`, `Time`, `Overlays`, `People`, `Blows`, `Follow`, `Jump`, `Slow`), `Console`, `Workbench` (`HeldWorkbench`), `Main grip` / `Off grip` views, `Scene`, and `Metrics`; resets `riders.dev.motion.off` on close.
-- `worlds-escape` + `@rusty-engine/options-menu` (`addOptionsMenu`): `Esc` / controller Back steps back topmost overlays one layer at a time (`worlds-developer` -> `worlds-hotbar` -> `worlds-pack` -> character sheet -> resumable menu) and opens the Engine Options menu (Controls/Rebinding, Look/FOV/Sensitivity/Camera Motion, Interface/UI Scale) when no overlay is open.
+- `worlds-escape` + `@rusty-engine/options-menu` (`addOptionsMenu`): `Esc` / controller Back steps back topmost overlays one layer at a time (`worlds-developer` -> `worlds-hotbar` -> `worlds-pack` -> character sheet -> resumable menu) and opens the Engine Options menu (Controls/Rebinding, Look/FOV/Camera Motion, Video) when no overlay is open.
 
 Retired in `#13285`: `pause.js`, `developer.js`, `inventory-screen.js`, `Ui/InventoryFacts.cs`, `Ui/UiValueWriter.cs`, and the `riders.inventory.v1` intent.
 

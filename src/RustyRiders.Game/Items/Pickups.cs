@@ -23,6 +23,7 @@ internal sealed class Pickups : IDisposable
 {
     private const ulong FirstObjectId = 5_000_000;
 
+    internal static readonly Verb OpenCacheVerb = new("open", "Open a supply cache.") { Takes = Verb.AtIt };
     internal static readonly Verb SearchVerb = new("search", "Search a supply cache.");
     internal static readonly Verb TakeWholeVerb = new("take-pickup", "Take a ground item.") { Takes = Verb.AtIt };
 
@@ -39,6 +40,7 @@ internal sealed class Pickups : IDisposable
     private readonly Dictionary<string, string> titles = new(StringComparer.Ordinal);
     private Things? things;
     private Contents? contents;
+    private Doorways? doorways;
     private Inventory? inventory;
     private string place = "";
     private LootTable cacheTable;
@@ -65,11 +67,12 @@ internal sealed class Pickups : IDisposable
 
     internal string? TitleOf(string thingId) => titles.TryGetValue(thingId, out string? title) ? title : null;
 
-    /// <summary>Binds this pickup manager to the active scene's <see cref="Things"/> and <see cref="Contents"/>.</summary>
-    internal void Bind(Things? sceneThings, Contents? sceneContents, Inventory? playerInventory, string scenePlace)
+    /// <summary>Binds this pickup manager to the active scene's <see cref="Things"/>, <see cref="Contents"/> and <see cref="Doorways"/>.</summary>
+    internal void Bind(Things? sceneThings, Contents? sceneContents, Doorways? sceneDoorways, Inventory? playerInventory, string scenePlace)
     {
         things = sceneThings;
         contents = sceneContents;
+        doorways = sceneDoorways;
         inventory = playerInventory;
         place = scenePlace;
     }
@@ -159,63 +162,37 @@ internal sealed class Pickups : IDisposable
         return took.Count == 0 ? null : Template.Fill(text.Took, ("item", string.Join(", ", took)));
     }
 
-    /// <summary>Returns the <see cref="Things"/> id of a ground pickup standing directly underfoot within reach, or null.</summary>
-    internal string? UnderfootPickupId(Vector3 feet)
+    /// <summary>
+    /// Collects nearby usable caches, ground pickups, and player-dropped bags within reach, sorted nearest-first so
+    /// <see cref="WorldHandling"/> resolves one unified target and offered use through Handling for prompt,
+    /// eligibility and activation.
+    /// </summary>
+    internal void CollectNearbyCandidates(Vector3 feet, List<(string Id, bool EmptyOpenedCache, float DistanceSq)> candidates)
     {
         SyncFromThings();
-        GroundPickup? best = null;
-        float bestDistSq = float.MaxValue;
-        for (int i = 0; i < groundPickups.Count; i++)
-        {
-            GroundPickup pickup = groundPickups[i];
-            if (!Near(pickup.At, feet, tuning.Reach)) continue;
-            float distSq = Vector3.DistanceSquared(pickup.At, feet);
-            if (distSq < bestDistSq) { bestDistSq = distSq; best = pickup; }
-        }
-        return best?.Id;
-    }
-
-    /// <summary>Returns the <see cref="Things"/> id of the nearest supply cache within reach, or null.</summary>
-    internal string? NearbyCacheId(Vector3 feet)
-    {
-        CacheEntry? best = null;
-        float bestDistSq = float.MaxValue;
-        for (int i = 0; i < caches.Count; i++)
-        {
-            CacheEntry entry = caches[i];
-            if (!Near(entry.At, feet, tuning.Reach)) continue;
-            float distSq = Vector3.DistanceSquared(entry.At, feet);
-            if (distSq < bestDistSq) { bestDistSq = distSq; best = entry; }
-        }
-        return best?.Id;
-    }
-
-    /// <summary>What the use control would take now near <paramref name="feet"/> (for fallback prompt and tests).</summary>
-    internal string Prompt(Vector3 feet)
-    {
-        SyncFromThings();
-        object? nearest = null;
-        float bestDistSq = float.MaxValue;
+        candidates.Clear();
         for (int i = 0; i < caches.Count; i++)
         {
             CacheEntry c = caches[i];
-            if (c.Opened || !Near(c.At, feet, tuning.Reach)) continue;
-            float d = Vector3.DistanceSquared(c.At, feet);
-            if (d < bestDistSq) { bestDistSq = d; nearest = c; }
+            if (!Near(c.At, feet, tuning.Reach)) continue;
+            bool emptyOpened = c.Opened && c.Holds?.IsEmpty == true;
+            candidates.Add((c.Id, emptyOpened, Vector3.DistanceSquared(c.At, feet)));
         }
         for (int i = 0; i < groundPickups.Count; i++)
         {
             GroundPickup p = groundPickups[i];
             if (!Near(p.At, feet, tuning.Reach)) continue;
-            float d = Vector3.DistanceSquared(p.At, feet);
-            if (d < bestDistSq) { bestDistSq = d; nearest = p; }
+            candidates.Add((p.Id, false, Vector3.DistanceSquared(p.At, feet)));
         }
-        return nearest switch
+        if (things is not null)
         {
-            CacheEntry => text.Cache,
-            GroundPickup item => Template.Fill(text.PickUp, ("item", Named(item.Item, item.Count))),
-            _ => "",
-        };
+            foreach (string droppedId in things.Lying)
+            {
+                if (!things.TryGet(droppedId, out Usable usable) || !Near(usable.Placed.At, feet, tuning.Reach)) continue;
+                candidates.Add((droppedId, false, Vector3.DistanceSquared(usable.Placed.At, feet)));
+            }
+        }
+        candidates.Sort(static (a, b) => a.DistanceSq.CompareTo(b.DistanceSq));
     }
 
     internal IEnumerable<AppearanceFact> Facts()
@@ -287,7 +264,7 @@ internal sealed class Pickups : IDisposable
 
     private void RegisterCacheThing(CacheEntry entry)
     {
-        if (things is null || contents is null || inventory is null) return;
+        if (things is null || contents is null || doorways is null || inventory is null) return;
         Vector3 size = Authored.Vector(tuning.CacheSize);
         Shape shape = new(new Extent(new(-size.X * 0.5f, 0f, -size.Z * 0.5f), new(size.X * 0.5f, size.Y, size.Z * 0.5f)))
         {
@@ -298,6 +275,9 @@ internal sealed class Pickups : IDisposable
         things.Add(entry.Id, new Spot(place, entry.At, 0f), shape, actor =>
         {
             actor.Give(new Called(Sort: "cache"));
+            // First open charges the authored OpenSeconds via admitted gameplay time, then stays open for good so
+            // subsequent searches open immediately while Search.Told automatically opens the loot view on completion.
+            Openable lid = new(doorways, open: new Use(OpenCacheVerb, text.Cache) { Takes = tuning.OpenSeconds }, shut: null);
             HoldsThings holds = new(contents)
             {
                 Look = new Use(SearchVerb, text.Cache),
@@ -310,7 +290,9 @@ internal sealed class Pickups : IDisposable
                             inventory.AddToContainer(filling.Edit, filling.Container, def, count);
                 },
             };
+            entry.Lid = lid;
             entry.Holds = holds;
+            actor.Give(lid);
             actor.Give(holds);
         });
     }
@@ -359,8 +341,9 @@ internal sealed class Pickups : IDisposable
     {
         internal string Id { get; } = id;
         internal Vector3 At { get; } = at;
+        internal Openable? Lid { get; set; }
         internal HoldsThings? Holds { get; set; }
-        internal bool Opened => Holds is { Filled: not null };
+        internal bool Opened => Lid is { Shut: false } || Holds is { Filled: not null };
     }
 
     private sealed record WalkOverDrop(RidersItemDefinition Item, int Count, Vector3 At);

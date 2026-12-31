@@ -495,6 +495,29 @@ internal sealed class PlayerCombat : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reconciles the equipped hand with <see cref="Inventory.Weapons"/> after a drop or container transfer: if the
+    /// active weapon left the player's pack, immediately switches to a remaining carried weapon so attacks and
+    /// viewmodels never keep using a removed weapon.
+    /// </summary>
+    internal void SyncWithInventory()
+    {
+        string? requested = hands.RequestedOf(ActorHands.Right);
+        string? shown = hands.ShownOf(ActorHands.Right);
+        bool requestedCarried = requested is not null && inventory.HasWeapon(requested);
+        bool shownCarried = shown is not null && inventory.HasWeapon(shown);
+        if (requestedCarried && shownCarried) return;
+
+        ItemDefinition replacement = requestedCarried
+            ? definition.Items.Item(requested!)!
+            : inventory.Weapons.Count > 0 ? inventory.Weapons[0] : definition.Items.Item(definition.Kit.Hand)!;
+        activeReload = null;
+        if (hands.IsWorking) hands.EndWork(ActorHands.Right);
+        hands.Equip(ActorHands.Right, replacement.Id);
+        hands.Equip(ActorHands.Left, null);
+        SyncShownWeaponState();
+    }
+
     /// <summary>Once the held looks are in the published snapshot, their motion follows the authoritative <see cref="Doing"/> state.</summary>
     internal void Animate() => held.Animate(Doing, CurrentView());
 
@@ -509,11 +532,12 @@ internal sealed class PlayerCombat : IDisposable
     }
 
     private ItemDefinition RequestedWeapon =>
-        (hands.RequestedOf(ActorHands.Right) is string id ? definition.Items.Item(id) : null)
+        (hands.RequestedOf(ActorHands.Right) is string id && inventory.HasWeapon(id) ? definition.Items.Item(id) : null)
+        ?? (inventory.Weapons.Count > 0 ? inventory.Weapons[0] : null)
         ?? definition.Items.Item(definition.Kit.Hand)!;
 
     private ItemDefinition ShownWeapon =>
-        (hands.ShownOf(ActorHands.Right) is string id ? definition.Items.Item(id) : null)
+        (hands.ShownOf(ActorHands.Right) is string id && inventory.HasWeapon(id) ? definition.Items.Item(id) : null)
         ?? RequestedWeapon;
 
     private string LookOf(string? itemId) =>

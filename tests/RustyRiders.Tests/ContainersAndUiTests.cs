@@ -121,15 +121,37 @@ public sealed class ContainersAndUiTests
             Assert.True(inventory.Take(items.Item("shield-cell")!, 1));   // 9
             Assert.Equal(9, inventory.SlotsUsed);
 
-            // Stand beside cache-0 and open it via E (Pointing/UseKey) so two-sided Search opens.
+            // Stand beside cache-0 and press E: first open charges the authored OpenSeconds (0.6 s) of admitted
+            // gameplay time before opening two-sided Search, after which PlayTime.Screen("inventory") holds the world.
             Assert.NotEmpty(level.Points.Caches);
             Vector3 cacheAt = level.Points.Caches[0];
             product.Walker.Place(cacheAt + new Vector3(0f, 0f, 1.0f), yawDegrees: 0f, onFloor: true);
+            double worldBeforeOpen = product.WorldSeconds;
             driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyE), RidersHost.KeyUp(KeyboardControl.KeyE)]);
 
+            Assert.True(handling.IsUsing, "Expected fresh supply cache to charge authored OpenSeconds via Uses.");
+            Assert.False(handling.PackOpen);
+            Assert.Equal(1d, driver.GameplayRate);
+
+            for (int i = 0; i < 60 && handling.IsUsing; i++) driver.Tick();
+            double openDuration = product.WorldSeconds - worldBeforeOpen;
+            Assert.InRange(openDuration, product.Play.Pickups.Tuning.OpenSeconds - 0.03, product.Play.Pickups.Tuning.OpenSeconds + 0.05);
             Assert.True(handling.PackOpen);
             Assert.Equal("cache-0", handling.Search.Showing);
             Assert.Equal(ActiveScreen.Inventory, product.OpenScreen);
+            Assert.Equal("inventory", product.PlayTime.HeldBy);
+            Assert.Equal(0d, driver.GameplayRate);
+
+            // Closing and re-opening the same already-opened cache charges 0 extra world time (paid once on first open).
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Escape), RidersHost.KeyUp(KeyboardControl.Escape)]);
+            Assert.False(handling.PackOpen);
+            double worldBeforeReopen = product.WorldSeconds;
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyE), RidersHost.KeyUp(KeyboardControl.KeyE)]);
+            Assert.False(handling.IsUsing);
+            Assert.True(handling.PackOpen);
+            Assert.Equal("cache-0", handling.Search.Showing);
+            Assert.Equal(worldBeforeReopen, product.WorldSeconds);
+            Assert.Equal(0d, driver.GameplayRate);
 
             // Put deterministic contents into cache-0 (two unique spare armour pieces that each need 1 pack slot).
             Assert.True(handling.Contents.TryGet("cache-0", out HoldsThings? cacheHolds));
@@ -384,5 +406,244 @@ public sealed class ContainersAndUiTests
         {
             host.Call(_ => product.Dispose());
         }
+    }
+
+    [Fact]
+    public void Controller_only_pack_flow_navigates_with_all_dpad_sorts_arranges_hotbar_and_clears_slots()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            using RustyRidersProduct product = new(engine, new PreparationJobs());
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            Inventory inventory = product.Play.Inventory;
+            ItemCatalog items = product.Play.Items;
+            WorldHandling handling = product.Play.Handling!;
+
+            // Fill enough slots to span two pack rows (5 columns -> 6+ items).
+            Assert.True(inventory.Take(items.Item("maul")!, 1));
+            Assert.True(inventory.Take(items.Item("coach-gun")!, 1));
+            Assert.True(inventory.Take(items.Item("ember-wand")!, 1));
+            Assert.True(inventory.Take(items.Item("frost-sigil")!, 1));
+
+            // 1. Open pack using ONLY controller Button8 (Select/View).
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button8), RidersHost.ControllerButtonUp(ControllerButton.Button8)]);
+            Assert.True(handling.PackOpen);
+            Assert.Equal(ActiveScreen.Inventory, product.OpenScreen);
+            Assert.Equal(0, handling.Search.Chosen);
+
+            // 2. Navigate down (Button13) into row 2, then back up with D-pad Up (Button12):
+            //    Button12 must move up in Pack and MUST NOT open the Character Sheet.
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button13), RidersHost.ControllerButtonUp(ControllerButton.Button13)]);
+            Assert.Equal(5, handling.Search.Chosen);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button12), RidersHost.ControllerButtonUp(ControllerButton.Button12)]);
+            Assert.Equal(ActiveScreen.Inventory, product.OpenScreen);
+            Assert.True(handling.PackOpen);
+            Assert.Equal(0, handling.Search.Chosen);
+
+            // 3. Sort the pack via controller RT (Button7) after moving an item into an empty later slot (place 8) using X (Button2).
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button2), RidersHost.ControllerButtonUp(ControllerButton.Button2)]);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button13), RidersHost.ControllerButtonUp(ControllerButton.Button13)]);
+            for (int step = 0; step < 3; step++)
+                driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button15), RidersHost.ControllerButtonUp(ControllerButton.Button15)]);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button2), RidersHost.ControllerButtonUp(ControllerButton.Button2)]);
+            Assert.Null(handling.Search.Mine.Places[0]);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button7), RidersHost.ControllerButtonUp(ControllerButton.Button7)]);
+            Assert.NotNull(handling.Search.Mine.Places[0]);
+
+            // 4. Move back onto place 0 using D-pad Up (Button12) + D-pad Left (Button14), then press controller LT (Button6)
+            //    to carry that selected pack item onto the hotbar tray (opens at first empty slot 8).
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button12), RidersHost.ControllerButtonUp(ControllerButton.Button12)]);
+            for (int step = 0; step < 3; step++)
+                driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button14), RidersHost.ControllerButtonUp(ControllerButton.Button14)]);
+            Assert.Equal(0, handling.Search.Chosen);
+            Assert.NotNull(handling.Search.Line);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button6), RidersHost.ControllerButtonUp(ControllerButton.Button6)]);
+            Assert.True(handling.HotbarOpen);
+            Assert.NotNull(handling.Arranging.Carried);
+            Assert.Equal(8, handling.Arranging.Place);
+            Assert.Equal(ActiveScreen.Hotbar, product.OpenScreen);
+
+            // Step right once with D-pad Right (Button15) onto slot 9 and place with A (Button0); returns cleanly to Pack.
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button15), RidersHost.ControllerButtonUp(ControllerButton.Button15)]);
+            Assert.Equal(9, handling.Arranging.Place);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button0), RidersHost.ControllerButtonUp(ControllerButton.Button0)]);
+            Assert.NotNull(handling.Hotbar.Look(9).Lot);
+            Assert.False(handling.HotbarOpen);
+            Assert.True(handling.PackOpen);
+
+            // 5. Open full hotbar arrangement from Pack via controller R3 (Button11), wrap left to slot 9 (Button14),
+            //    clear slot 9 with RT (Button7), then back out cleanly with B (Button1).
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button11), RidersHost.ControllerButtonUp(ControllerButton.Button11)]);
+            Assert.True(handling.HotbarOpen);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button14), RidersHost.ControllerButtonUp(ControllerButton.Button14)]);
+            Assert.Equal(9, handling.Arranging.Place);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button7), RidersHost.ControllerButtonUp(ControllerButton.Button7)]);
+            Assert.Null(handling.Hotbar.Look(9).Lot);
+
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button1), RidersHost.ControllerButtonUp(ControllerButton.Button1)]);
+            Assert.False(handling.HotbarOpen);
+            Assert.True(handling.PackOpen);
+            driver.Tick(input: [RidersHost.ControllerButtonDown(ControllerButton.Button1), RidersHost.ControllerButtonUp(ControllerButton.Button1)]);
+            Assert.False(handling.PackOpen);
+            Assert.Equal(ActiveScreen.None, product.OpenScreen);
+        });
+    }
+
+    [Fact]
+    public void Dropping_or_stashing_active_weapon_switches_hand_so_attacks_agree_with_pack()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            using RustyRidersProduct product = new(engine, new PreparationJobs());
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            LevelScene level = product.Scenes.Level!;
+            Inventory inventory = product.Play.Inventory;
+            WorldHandling handling = product.Play.Handling!;
+
+            Assert.Equal("laser-flintlock", product.Play.Combat.Held.Item.Id);
+            int flintlockLoadedBefore = product.Play.Combat.Held.Loaded;
+
+            // 1. Drop the currently equipped laser-flintlock through PackPage (worlds.pack.v1).
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyI), RidersHost.KeyUp(KeyboardControl.KeyI)]);
+            int flintlockPlace = -1;
+            string flintlockKey = "";
+            for (int i = 0; i < handling.Search.Mine.Places.Count; i++)
+            {
+                if (handling.Search.Mine.Places[i] is { } line && line.Lot.Item.Value == "laser-flintlock")
+                {
+                    flintlockPlace = i;
+                    flintlockKey = line.Lot.Key;
+                    break;
+                }
+            }
+            Assert.True(flintlockPlace >= 0);
+            driver.Tick(input: RidersHost.PackIntent($"{{\"act\":\"use\",\"own\":true,\"place\":{flintlockPlace},\"key\":\"{flintlockKey}\",\"verb\":\"drop\",\"words\":\"Drop\"}}"));
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyI), RidersHost.KeyUp(KeyboardControl.KeyI)]);
+
+            Assert.False(inventory.HasWeapon("laser-flintlock"));
+            Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            Assert.Equal("rift-blade", product.Play.Combat.Hands.ShownOf(RustyWorlds.Actors.Hands.Right));
+
+            // Attacking now swings rift-blade (0 magazine size) instead of firing the dropped flintlock.
+            ulong actionsBefore = product.Play.Combat.ActionCount;
+            driver.Tick(input: [RidersHost.PointerDown(PointerButton.Primary), RidersHost.PointerUp(PointerButton.Primary)]);
+            Assert.True(product.Play.Combat.ActionCount > actionsBefore);
+            Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            for (int i = 0; i < 40 && product.Play.Combat.Busy; i++) driver.Tick();
+
+            // 2. Re-acquire laser-flintlock, equip it, open a supply cache, and stash it into the cache.
+            Assert.True(inventory.Take(product.Play.Items.Item("laser-flintlock")!, 1));
+            product.Play.Combat.Select("laser-flintlock");
+            for (int i = 0; i < 40 && product.Play.Combat.ChangingHands; i++) driver.Tick();
+            Assert.Equal("laser-flintlock", product.Play.Combat.Held.Item.Id);
+            Assert.Equal(flintlockLoadedBefore, product.Play.Combat.Held.Loaded);
+
+            Vector3 cacheAt = level.Points.Caches[0];
+            product.Walker.Place(cacheAt + new Vector3(0f, 0f, 1.0f), yawDegrees: 0f, onFloor: true);
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyE), RidersHost.KeyUp(KeyboardControl.KeyE)]);
+            for (int i = 0; i < 60 && handling.IsUsing; i++) driver.Tick();
+            Assert.True(handling.PackOpen);
+            Assert.Equal("cache-0", handling.Search.Showing);
+
+            // Find laser-flintlock in pack and put it into cache-0 via Search.Do("put").
+            flintlockPlace = -1;
+            for (int i = 0; i < handling.Search.Mine.Places.Count; i++)
+            {
+                if (handling.Search.Mine.Places[i] is { } line && line.Lot.Item.Value == "laser-flintlock")
+                {
+                    flintlockPlace = i;
+                    break;
+                }
+            }
+            Assert.True(flintlockPlace >= 0);
+            handling.Search.Choose(ofOwn: true, flintlockPlace);
+            int putIndex = -1;
+            for (int i = 0; i < handling.Search.Offered.Count; i++)
+                if (handling.Search.Offered[i].Verb.Name == "put") { putIndex = i; break; }
+            Assert.True(putIndex >= 0, "Expected 'put' verb when a supply cache is open beside the pack.");
+            Assert.Null(handling.Search.Do(putIndex));
+
+            Assert.False(inventory.HasWeapon("laser-flintlock"));
+            Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+            Assert.Equal("rift-blade", product.Play.Combat.Hands.ShownOf(RustyWorlds.Actors.Hands.Right));
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Escape), RidersHost.KeyUp(KeyboardControl.Escape)]);
+            Assert.False(handling.PackOpen);
+            ulong actionsAfterStash = product.Play.Combat.ActionCount;
+            driver.Tick(input: [RidersHost.PointerDown(PointerButton.Primary), RidersHost.PointerUp(PointerButton.Primary)]);
+            Assert.True(product.Play.Combat.ActionCount > actionsAfterStash);
+            Assert.Equal("rift-blade", product.Play.Combat.Held.Item.Id);
+        });
+    }
+
+    [Fact]
+    public void World_use_prompt_eligibility_and_activation_resolve_the_same_target_including_underfoot_and_empty_caches()
+    {
+        using RidersHost.Session host = RidersHost.Create();
+        host.Call(engine =>
+        {
+            using RustyRidersProduct product = new(engine, new PreparationJobs());
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlayAndSettle();
+
+            LevelScene level = product.Scenes.Level!;
+            Pickups pickups = product.Play.Pickups;
+            WorldHandling handling = product.Play.Handling!;
+
+            // Escape in live play belongs to Engine Options menu and must not open Riders' Main Menu.
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Escape), RidersHost.KeyUp(KeyboardControl.Escape)]);
+            Assert.False(product.InMenu);
+
+            // Place player near cache-0 (0.9 m away) and place a ground item slightly farther (1.6 m away),
+            // facing AWAY from both so crosshair Pointing is null and underfoot resolution decides.
+            Vector3 cacheAt = level.Points.Caches[0];
+            Vector3 playerPos = cacheAt + new Vector3(0f, 0f, 0.9f);
+            Vector3 pickupPos = playerPos + new Vector3(1.6f, 0f, 0f);
+            pickups.Place(product.Play.Items.Item("ember-charm")!, 1, pickupPos);
+            product.Walker.Place(playerPos, yawDegrees: 180f, onFloor: true);
+            product.Play.Look();
+
+            Assert.Null(handling.Pointing.At);
+            string prompt = product.Play.Prompt(product.Walker.Feet, product.Walker.EyePosition, product.Walker.Forward);
+            Assert.Equal(pickups.Text.Cache, prompt);
+            Assert.True(handling.CanUseInWorld(product.Walker.Feet));
+
+            // Pressing E must activate the prompted cache (timed open), NOT take the farther ember-charm.
+            int slotsBefore = product.Play.Inventory.SlotsUsed;
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyE), RidersHost.KeyUp(KeyboardControl.KeyE)]);
+            Assert.True(handling.IsUsing, "Expected E to begin opening the prompted nearest cache, not grab the farther pickup.");
+            Assert.Equal(slotsBefore, product.Play.Inventory.SlotsUsed);
+
+            // Finish opening cache-0, empty it, close Search, remove the ground item, and face away again:
+            // an empty opened cache must neither prompt nor activate via underfoot fallback.
+            for (int i = 0; i < 60 && handling.IsUsing; i++) driver.Tick();
+            Assert.True(handling.PackOpen);
+            Assert.True(handling.Contents.TryGet("cache-0", out HoldsThings? cacheHolds));
+            using (ContainerEdit edit = product.Play.Inventory.Containers.Edit())
+            {
+                EmptyContainer(product.Play.Inventory.Store, edit, cacheHolds!.Container);
+                Assert.True(edit.Publish());
+            }
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.Escape), RidersHost.KeyUp(KeyboardControl.Escape)]);
+            Assert.False(handling.PackOpen);
+
+            // Move to the opposite side of cache-0 (away from ember-charm) facing away from the emptied cache.
+            Vector3 farSide = cacheAt + new Vector3(-0.9f, 0f, -0.9f);
+            product.Walker.Place(farSide, yawDegrees: 45f, onFloor: true);
+            product.Play.Look();
+            Assert.Null(handling.Pointing.At);
+            Assert.Equal("", product.Play.Prompt(product.Walker.Feet, product.Walker.EyePosition, product.Walker.Forward));
+            Assert.False(handling.CanUseInWorld(product.Walker.Feet));
+
+            driver.Tick(input: [RidersHost.KeyDown(KeyboardControl.KeyE), RidersHost.KeyUp(KeyboardControl.KeyE)]);
+            Assert.False(handling.PackOpen);
+            Assert.False(handling.IsUsing);
+        });
     }
 }

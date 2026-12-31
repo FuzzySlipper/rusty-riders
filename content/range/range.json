@@ -39,7 +39,7 @@
       "action": "RespawnEnemies",
       "position": [-2.2, 0, 8.2],
       "color": [0.88, 0.24, 0.22],
-      "prompt": "E · Respawn targets",
+      "prompt": "Respawn targets",
       "notice": "Respawned {count} wandering targets."
     },
     {
@@ -47,7 +47,7 @@
       "action": "ResetProps",
       "position": [0.0, 0, 8.2],
       "color": [0.92, 0.68, 0.2],
-      "prompt": "E · Reset physics clutter",
+      "prompt": "Reset physics clutter",
       "notice": "Reset {count} physics props."
     },
     {
@@ -55,7 +55,7 @@
       "action": "Armory",
       "position": [2.2, 0, 8.2],
       "color": [0.24, 0.76, 0.88],
-      "prompt": "E · Equip all weapons & refill",
+      "prompt": "Equip all weapons & refill",
       "notice": "Equipped full armory and refilled vitals."
     }
   ],

@@ -40,7 +40,7 @@ export function mountMenuScreen(
         <button type="button" class="menu-btn primary" data-action="resume" hidden>Resume</button>
         <button type="button" class="menu-btn primary" data-action="play">Play Rift Run</button>
         <button type="button" class="menu-btn" data-action="restart" hidden>Restart Run</button>
-        <button type="button" class="menu-btn" data-options>Options <small>controls, look, FOV &amp; UI scale</small></button>
+        <button type="button" class="menu-btn" data-options>Options <small>controls, look &amp; video</small></button>
       </nav>
       <h3>Debug &amp; Test</h3>
       <div class="menu-debug">
@@ -48,7 +48,7 @@ export function mountMenuScreen(
         <button type="button" class="menu-btn" data-action="gallery">Art Gallery <small>converted combat assets</small></button>
         <label class="menu-field">
           <span>FP Arm Rig</span>
-          <select data-arm-rig></select>
+          <select name="armRig" data-arm-rig></select>
         </label>
         <button type="button" class="menu-btn" data-developer>Developer Menu <kbd>\`</kbd></button>
       </div>

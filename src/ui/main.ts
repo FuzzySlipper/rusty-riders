@@ -5,7 +5,7 @@ import type { RidersFacts } from './facts.js';
 import { mountHud } from './hud.js';
 import { mountMenuScreen, type MenuClaimPayload } from './menu-screen.js';
 import { mountSheetScreen } from './sheet-screen.js';
-import { linkHere } from './worlds/words-line.js';
+import { linkHere, type CommandLink } from './worlds/words-line.js';
 import { mountDeveloperMenu } from './worlds/worlds-developer.js';
 import { mountEscape, type EscapeLayer } from './worlds/worlds-escape.js';
 import { HOTBAR_CONTRACT, HOTBAR_INTENT, mountHotbar } from './worlds/worlds-hotbar.js';
@@ -159,15 +159,23 @@ export const mountProductUi: RustyApplicationUiMount = (root, context) => {
 
   // Shared Worlds developer menu over MenuDebugModule (#13284) plus HeldWorkbench, grip views, Scene and Metrics.
   const host = createLiveDebugHttpTransport();
-  const link = linkHere(host);
+  const rawLink = linkHere(host);
+  const hasHost = rawLink === host;
+  // Rift Riders does not register RustyWorlds.Playing.Words; swallow worlds-developer's optional transcript echo cleanly.
+  const link: CommandLink = {
+    catalog: (signal) => rawLink.catalog(signal),
+    execute: (command, signal) => command.startsWith('words.developer ')
+      ? Promise.resolve({ succeeded: true, message: '' })
+      : rawLink.execute(command, signal),
+  };
   const developerPanels: DeveloperShellPanel[] = [
     { kind: 'tunables', title: 'Workbench' },
-    ...(link === host && context.viewport ? [
+    ...(hasHost && context.viewport ? [
       { kind: 'view' as const, title: 'Main grip', options: { viewport: context.viewport, id: 'main', subject: 'target main-grip', framings: ['side', 'front', 'top', 'close'] } },
       { kind: 'view' as const, title: 'Off grip', options: { viewport: context.viewport, id: 'off', subject: 'target off-grip', framings: ['side', 'front', 'top', 'close'] } },
     ] : []),
     { kind: 'scene', title: 'Scene' },
-    ...(link === host ? [{ kind: 'metrics' as const, title: 'Metrics' }] : []),
+    ...(hasHost ? [{ kind: 'metrics' as const, title: 'Metrics' }] : []),
   ];
 
   const developer = mountDeveloperMenu<DeveloperShellPanel>(layer, {

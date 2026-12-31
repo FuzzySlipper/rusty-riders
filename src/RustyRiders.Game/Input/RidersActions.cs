@@ -135,9 +135,9 @@ internal sealed class RidersActions : IDisposable
     }
 
     /// <summary>
-    /// Dispatches screen-toggle edges (<see cref="RidersControls.Menu"/>, <see cref="RidersControls.Inventory"/>,
-    /// <see cref="RidersControls.HotbarArrange"/>, <see cref="RidersControls.Sheet"/>) and pack/hotbar screen navigation
-    /// while a menu or overlay screen holds focus in <see cref="RidersControls.ScreenSet"/>.
+    /// Dispatches screen-toggle edges (<see cref="RidersControls.Menu"/>, <see cref="RidersControls.ScreenClose"/>,
+    /// <see cref="RidersControls.Inventory"/>, <see cref="RidersControls.HotbarArrange"/>, <see cref="RidersControls.Sheet"/>)
+    /// and pack/hotbar screen navigation while a menu or overlay screen holds focus.
     /// </summary>
     internal bool DispatchScreen(Func<bool> shouldStop)
     {
@@ -148,9 +148,13 @@ internal sealed class RidersActions : IDisposable
                 if (happened.Edge == ActionEdge.Pressed && RidersControls.Keys.TryGetValue(happened.Action, out PlayerKey? key))
                     Ask(key.Asks.First());
             }
-            else
+            else if (play.Handling?.AnyScreenOpen == true)
             {
-                play.Handling?.HandleScreenAction(happened);
+                play.Handling.HandleScreenAction(happened);
+            }
+            else if (happened.Action == RidersControls.ScreenBack && happened.Edge == ActionEdge.Pressed)
+            {
+                Ask(new Asked("menu"));
             }
             if (shouldStop()) return true;
         }
@@ -162,14 +166,14 @@ internal sealed class RidersActions : IDisposable
 
     /// <summary>
     /// Takes gameplay keys away (menu, overlay screen, pause, background build or focus loss) so held and buffered
-    /// gameplay presses never stick. When <paramref name="keepScreenControls"/> is true, <see cref="RidersControls.ScreenSet"/>
-    /// remains live so keyboard and gamepad screen toggles can close the open screen.
+    /// gameplay presses never stick. When <paramref name="liveScreenSet"/> is non-null, that screen control set
+    /// (<see cref="RidersControls.ScreenSet"/> or <see cref="RidersControls.SheetSet"/>) remains live.
     /// </summary>
-    internal void Lose(string to, bool keepScreenControls = false)
+    internal void Lose(string to, string? liveScreenSet = null)
     {
-        if (keepScreenControls)
+        if (liveScreenSet is not null)
         {
-            controls.Live(RidersControls.ScreenSet);
+            controls.Live(liveScreenSet);
         }
         else
         {

@@ -290,6 +290,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
 
         if (!building && (fell || play.Defeated)) Defeated(); // a hit can land while the world holds, as well as in a step
         play.Settle();
+        if (!suspendedByClear && walker.Focus != DesiredControlFocus()) SyncControlFocus();
         if (stepped > 0) scenes.Current.Animate(worldSeconds);
         if (!building && scenes.Level is { } level && level.RiftAt(walker.Feet) is { } rift)
         {
@@ -457,12 +458,13 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
             case ControlFocus.Suspended:
                 string suspendedOwner = paused ? "paused" : "building";
                 walker.SetFocus(ControlFocus.Suspended, input.Presses, suspendedOwner);
-                input.Lose(suspendedOwner, keepScreenControls: false);
+                input.Lose(suspendedOwner);
                 break;
             case ControlFocus.Screen:
                 string screenOwner = ActiveScreenOwner();
+                string screenSet = !inMenu && OpenScreen == ActiveScreen.Sheet ? RidersControls.SheetSet : RidersControls.ScreenSet;
                 walker.SetFocus(ControlFocus.Screen, input.Presses, screenOwner);
-                input.Lose(screenOwner, keepScreenControls: true);
+                input.Lose(screenOwner, screenSet);
                 break;
             case ControlFocus.ExternalView:
                 walker.SetFocus(ControlFocus.ExternalView, ownerName: "the flying view");

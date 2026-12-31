@@ -397,7 +397,7 @@ internal sealed class Inventory
         return item;
     }
 
-    private bool HasWeapon(string id)
+    internal bool HasWeapon(string id)
     {
         ItemDefinitionId defId = RidersGoods.IdOf(id);
         InventoryView view = store.View(pack.Owner);

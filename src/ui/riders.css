@@ -233,10 +233,11 @@
   padding: calc(4 * var(--u)) calc(8 * var(--u)); font: var(--small) ui-monospace, monospace; cursor: pointer; }
 .riders-ui .menu-field select:focus-visible { border-color: var(--gold); outline: none; }
 
-/* Shared Rusty Worlds screens styled with Rift Riders' tokens (function first, Riders look on top). */
+/* Shared Rusty Worlds screens styled with Rift Riders' tokens (function first, Riders look on top).
+   Keep .worlds-pack at default stacking (auto) so .worlds-hotbar's inline z-index: 1 sits above it for clicks/drops. */
 .riders-ui .worlds-pack { display: flex; flex-direction: column; justify-content: safe center; overflow: auto; align-items: center; gap: calc(12 * var(--u));
   padding: calc(24 * var(--u)) calc(24 * var(--u)) calc(120 * var(--u)); box-sizing: border-box; color: var(--ink); font: var(--text)/1.4 system-ui, sans-serif;
-  background: #05030799; cursor: default; z-index: 6; }
+  background: #05030799; cursor: default; }
 .riders-ui .worlds-pack[hidden], .riders-ui .worlds-pack [hidden] { display: none !important; }
 .riders-ui .worlds-pack .sides { display: flex; gap: calc(16 * var(--u)); align-items: flex-start; max-width: 100%; }
 .riders-ui .worlds-pack .side, .riders-ui .worlds-pack .foot {
@@ -293,13 +294,13 @@
 .riders-ui .worlds-pack .use.cannot { color: var(--faint); opacity: .7; }
 .riders-ui .worlds-pack .close { grid-column: 3; }
 .riders-ui .worlds-pack .in-hand, .riders-ui .worlds-hotbar .in-hand {
-  transform: translate(12px, 12px); padding: calc(4 * var(--u)) calc(8 * var(--u)); background: var(--gold); color: #150d12;
+  z-index: 10; transform: translate(12px, 12px); padding: calc(4 * var(--u)) calc(8 * var(--u)); background: var(--gold); color: #150d12;
   border-radius: calc(4 * var(--u)); text-shadow: none; font-weight: 600; display: flex; align-items: center; gap: calc(6 * var(--u)); }
 .riders-ui .worlds-pack .in-hand .picture, .riders-ui .worlds-hotbar .in-hand .picture { width: calc(32 * var(--u)); height: calc(32 * var(--u)); object-fit: contain; }
 
-/* Shared Worlds hotbar arrangement tray */
+/* Shared Worlds hotbar arrangement tray (inline z-index: 1 from worlds-hotbar.ts sits cleanly above .worlds-pack) */
 .riders-ui .worlds-hotbar { display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
-  padding: calc(12 * var(--u)); box-sizing: border-box; color: var(--ink); font: var(--text)/1.35 system-ui, sans-serif; cursor: default; z-index: 7; }
+  padding: calc(12 * var(--u)); box-sizing: border-box; color: var(--ink); font: var(--text)/1.35 system-ui, sans-serif; cursor: default; }
 .riders-ui .worlds-hotbar[hidden], .riders-ui .worlds-hotbar [hidden] { display: none !important; }
 .riders-ui .worlds-hotbar.open { background: #05030788; }
 .riders-ui .worlds-hotbar .panel { width: min(calc(760 * var(--u)), 96vw); max-height: 100%; overflow: auto; box-sizing: border-box;
@@ -310,7 +311,8 @@
 .riders-ui .worlds-hotbar .name { flex: 0 0 calc(68 * var(--u)); margin: 0; font: var(--small) Alagard, serif; color: var(--violet); }
 .riders-ui .worlds-hotbar .places { flex: 1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: calc(5 * var(--u)); }
 .riders-ui .worlds-hotbar .place { min-height: calc(48 * var(--u)); padding: calc(4 * var(--u)) calc(5 * var(--u)); box-sizing: border-box;
-  overflow: hidden; background: #1a1016; border: calc(2 * var(--u)) solid #6d5a8655; border-radius: calc(4 * var(--u)); cursor: pointer; font-size: var(--tiny); line-height: 1.25; }
+  overflow: hidden; background: #1a1016; border: calc(2 * var(--u)) solid #6d5a8655; border-radius: calc(4 * var(--u)); cursor: pointer;
+  font-size: var(--tiny); line-height: 1.2; overflow-wrap: break-word; }
 .riders-ui .worlds-hotbar .place.pictured { display: grid; grid-template-columns: auto 1fr; gap: 0 calc(5 * var(--u)); align-content: start; }
 .riders-ui .worlds-hotbar .place .picture { grid-row: 1 / span 2; width: calc(28 * var(--u)); height: calc(28 * var(--u)); object-fit: contain; }
 .riders-ui .worlds-hotbar .label { display: block; color: var(--gold); font-family: ui-monospace, monospace; }
