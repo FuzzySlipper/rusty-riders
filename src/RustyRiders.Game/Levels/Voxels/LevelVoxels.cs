@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
 using Rusty.Engine;
-using RustyRiders.Game.Art;
 using RustyRiders.Game.Levels.Kit;
 using RustyWorlds.Developing;
 
@@ -11,9 +10,10 @@ namespace RustyRiders.Game.Levels.Voxels;
 /// A small-voxel level's Engine resources, made from its <see cref="VoxelGeometry"/>: the Engine voxel session's
 /// resident 32x32x32 chunks (which provide both drawn geometry and exact spatial collision), half-cube relief patterns
 /// (<see cref="CubeReliefRequest"/>), selective high-res clamped alcove murals (<see cref="VoxelSceneFaceMaterialBinding"/>),
+/// breakable Voxel Lab <c>.cubeobject</c> props (<see cref="CubeObjects"/>), kinetic combat damage (<see cref="VoxelUpkeep"/>),
 /// and the matching sculpted iron sconces, flickering lights, and rising ember emitters.
 /// </summary>
-internal sealed class LevelVoxels : IGeneratedLevel
+internal sealed partial class LevelVoxels : IGeneratedLevel
 {
     private const int ChunksPerBatch = 16;
     private const int ImmediateBatch = 64;
@@ -28,6 +28,7 @@ internal sealed class LevelVoxels : IGeneratedLevel
     private readonly List<string> problems = [];
     private readonly VoxelSceneMaterialBinding[] baseBindings;
     private readonly VoxelSceneFaceMaterialBinding[] faceBindings;
+    private readonly IReadOnlyList<VoxelPropPlacement> propPlacements;
     private readonly List<KitLight> sconces;
     private readonly List<PresentationParticleDescriptor> embers;
     private readonly List<(ulong Id, Light Light, KitLight Spec)> lights = [];
@@ -55,6 +56,7 @@ internal sealed class LevelVoxels : IGeneratedLevel
         this.recipe = recipe;
         built = geometry.Summary;
         rasterizeSeconds = geometry.RasterizeSeconds;
+        propPlacements = geometry.Props;
         sconces = geometry.Sconces;
         embers = geometry.Embers;
         totalChunks = geometry.Chunks.Length;
@@ -130,12 +132,17 @@ internal sealed class LevelVoxels : IGeneratedLevel
         return settled;
     }
 
-    /// <summary>Projects the voxel scene (with directional mural face overrides) and creates sconce lights/embers once shown.</summary>
+    /// <summary>
+    /// Projects the voxel scene (with directional mural face overrides), initializes breakable <see cref="CubeObjects"/>
+    /// props and <see cref="VoxelUpkeep"/> combat damage, and creates sconce/prop lights and ember emitters once shown.
+    /// </summary>
     internal void Show()
     {
         presentation ??= faceBindings.Length > 0
             ? engine.VoxelScenePresentation.ProjectSceneDirectional(new ProjectVoxelSceneDirectionalRequest(session, baseBindings, faceBindings))
             : engine.VoxelScenePresentation.ProjectScene(new ProjectVoxelSceneRequest(session, baseBindings));
+
+        InitializeCombatAndProps();
 
         if (lights.Count == 0 && sconces.Count > 0)
         {
@@ -178,6 +185,7 @@ internal sealed class LevelVoxels : IGeneratedLevel
 
     public void Dispose()
     {
+        DisposeCombatAndProps();
         presentation?.Dispose();
         presentation = null;
         foreach (PresentationEmitter emitter in emitters) emitter.Dispose();
@@ -204,22 +212,29 @@ internal sealed class LevelVoxels : IGeneratedLevel
             (VoxelGeometry.TrimSlot, s.Trim, 89f),
             (VoxelGeometry.RunnerSlot, s.Runner, 107f),
             (VoxelGeometry.RecessSlot, s.Recess, 131f),
+            (VoxelGeometry.MortarSlot, s.Mortar, 151f),
+            (VoxelGeometry.ScorchedSlot, s.Scorched, 167f),
         ];
 
-        VoxelSceneMaterialBinding[] bindings = new VoxelSceneMaterialBinding[entries.Length];
+        List<VoxelSceneMaterialBinding> bindings = new(entries.Length + 4);
         for (int i = 0; i < entries.Length; i++)
         {
             (uint slot, VoxelSurfaceDefinition def, float seed) = entries[i];
             Material mat = CreateVoxelMaterial(shader, def, seed, TextureWrap.Repeat, ScaleForMetres(def.Metres), Vector2.Zero);
             if (def.Relief is { } relief)
                 engine.Graphics.SetCubeRelief(new CubeReliefRequest(mat, relief.Ascii, relief.Border, relief.Wear));
-            bindings[i] = new VoxelSceneMaterialBinding(slot, mat);
+            bindings.Add(new VoxelSceneMaterialBinding(slot, mat));
         }
+
+        // Prop-specific materials for Voxel Lab .cubeobject models sharing the same French-comic voxel shader.
+        bindings.Add(new VoxelSceneMaterialBinding(VoxelGeometry.IronSlot, CreateSolidPropMaterial(shader, new Color(.065f, .060f, .085f, 1), .55f, .65f, Vector3.Zero, 0f, 181f)));
+        bindings.Add(new VoxelSceneMaterialBinding(VoxelGeometry.WaxSlot, CreateSolidPropMaterial(shader, new Color(.84f, .78f, .62f, 1), .82f, 0f, Vector3.Zero, 0f, 197f)));
+        bindings.Add(new VoxelSceneMaterialBinding(VoxelGeometry.FlameSlot, CreateSolidPropMaterial(shader, new Color(1f, .78f, .28f, 1), .40f, 0f, new Vector3(1f, .66f, .18f), 2.8f, 211f)));
+        bindings.Add(new VoxelSceneMaterialBinding(VoxelGeometry.CeramicSlot, CreateSolidPropMaterial(shader, new Color(.64f, .42f, .31f, 1), .78f, 0f, Vector3.Zero, 0f, 227f)));
 
         List<VoxelSceneFaceMaterialBinding> faces = [];
         if (s.Mural is { } muralDef && murals.Count > 0)
         {
-            // Reuse one clamped albedo + normal texture pair across every mural panel; each panel gets its own UV scale/offset.
             RenderResourceReference muralAlbedo = OpenTexture(muralDef.Albedo, TextureColorSpace.Srgb, TextureWrap.Clamp);
             RenderResourceReference muralNormal = muralDef.Normal is { } n ? OpenTexture(n, TextureColorSpace.Linear, TextureWrap.Clamp) : default;
             MaterialShader muralShader = BuildShader(shader, muralDef, 173f);
@@ -238,7 +253,21 @@ internal sealed class LevelVoxels : IGeneratedLevel
             }
         }
 
-        return (bindings, [.. faces]);
+        return ([.. bindings], [.. faces]);
+    }
+
+    private Material CreateSolidPropMaterial(RenderResourceReference shader, Color color, float roughness, float metalness,
+        Vector3 emission, float emissionIntensity, float seed)
+    {
+        Vector4 p0 = new(.025f, .04f, .35f, seed);
+        Vector4 p1 = recipe.Shading is { } cel ? new(cel.Strength, cel.ShadowCutoff, cel.HighlightCutoff, cel.Softness) : Vector4.Zero;
+        Vector4 p2 = recipe.Shading is { } lv ? new(lv.ShadowFloor, lv.MidLevel, lv.HighlightBoost, lv.CoolShadowTint) : Vector4.Zero;
+        MaterialShader matShader = new(shader, p0, p1, p2, new Vector4(8, 8, 0, 0));
+        MaterialRequest req = new(color, default, roughness, new Color(1, 1, 1, 1), emission, emissionIntensity, false,
+            MaterialAlphaMode.Opaque, .5f, metalness, default, 0, 0, matShader);
+        Material mat = engine.Graphics.CreateMaterial(req);
+        ownedMaterials.Add(mat);
+        return mat;
     }
 
     private Vector2 ScaleForMetres(float metres)

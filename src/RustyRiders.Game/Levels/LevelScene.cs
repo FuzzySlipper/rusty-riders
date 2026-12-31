@@ -219,6 +219,16 @@ internal sealed partial class LevelScene : IWalkScene
         }
     }
 
+    /// <summary>Steps physics/upkeep for dynamic voxel props and combat debris on Engine-admitted gameplay time.</summary>
+    internal void Step(float seconds) => (generated as LevelVoxels)?.Step(seconds);
+
+    /// <summary>Applies a combat strike against voxel architecture or breakable <c>.cubeobject</c> props, if active.</summary>
+    internal VoxelImpactResult ImpactWorld(Vector3 origin, Vector3 point, Vector3 direction, VoxelImpactKind kind) =>
+        generated is LevelVoxels voxels ? voxels.Impact(origin, point, direction, kind) : default;
+
+    /// <summary>The live voxel level owner when this scene uses the <c>voxels</c> build, or null.</summary>
+    internal LevelVoxels? Voxels => generated as LevelVoxels;
+
     /// <summary>The rift nearest a position, if one is close enough for its label to show.</summary>
     internal RiftPoint? RiftNear(Vector3 position) => Points.Rifts.Where(rift => Vector3.Distance(rift.Feet, position) <= RiftLabelMetres)
         .MinBy(rift => Vector3.Distance(rift.Feet, position));

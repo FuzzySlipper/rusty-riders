@@ -8,10 +8,14 @@ namespace RustyRiders.Game.Levels.Voxels;
 /// <summary>One selective high-res clamped art panel bound to the front face of recessed alcove voxels.</summary>
 internal readonly record struct MuralPanel(uint Variant, SpatialFace Face, int Left, int Low, int Width, int Height);
 
+/// <summary>One breakable Voxel Lab <c>.cubeobject</c> prop placed in the voxel level (glTF space).</summary>
+internal readonly record struct VoxelPropPlacement(string ModelId, Vector3 Foot, float YawDegrees, float LightIntensity = 0, float LightRange = 0, float LightHeight = 0);
+
 /// <summary>
 /// Off-thread voxel level geometry built from a <see cref="RoomPlan"/>, its shared <see cref="KitRecipe"/> dimensions,
 /// and the world's <see cref="VoxelKitRecipe"/>. Produces sparse 32x32x32 voxel chunks, selective alcove mural face
-/// bindings, and the same sculpted iron sconces/flames/lights/embers as the kit build.
+/// bindings, breakable <c>.cubeobject</c> prop placements, and the same sculpted iron sconces/flames/lights/embers as
+/// the kit build.
 /// </summary>
 internal sealed class VoxelGeometry
 {
@@ -22,11 +26,18 @@ internal sealed class VoxelGeometry
     internal const ushort TrimSlot = 5;
     internal const ushort RunnerSlot = 6;
     internal const ushort RecessSlot = 7;
+    internal const ushort MortarSlot = 8;
+    internal const ushort ScorchedSlot = 9;
+    internal const ushort IronSlot = 10;
+    internal const ushort WaxSlot = 11;
+    internal const ushort FlameSlot = 12;
+    internal const ushort CeramicSlot = 13;
 
     internal VoxelGeometry(
         VoxelChunkData[] chunks,
         long solidVoxels,
         IReadOnlyList<MuralPanel> murals,
+        IReadOnlyList<VoxelPropPlacement> props,
         MeshBuilder sconceMesh,
         List<KitLight> sconces,
         List<PresentationParticleDescriptor> embers,
@@ -36,6 +47,7 @@ internal sealed class VoxelGeometry
         Chunks = chunks;
         SolidVoxels = solidVoxels;
         Murals = murals;
+        Props = props;
         SconceMesh = sconceMesh;
         Sconces = sconces;
         Embers = embers;
@@ -46,6 +58,7 @@ internal sealed class VoxelGeometry
     internal VoxelChunkData[] Chunks { get; }
     internal long SolidVoxels { get; }
     internal IReadOnlyList<MuralPanel> Murals { get; }
+    internal IReadOnlyList<VoxelPropPlacement> Props { get; }
     internal MeshBuilder SconceMesh { get; }
     internal List<KitLight> Sconces { get; }
     internal List<PresentationParticleDescriptor> Embers { get; }
@@ -69,6 +82,7 @@ internal sealed partial class VoxelKitBuilder
     private const ushort TrimSlot = VoxelGeometry.TrimSlot;
     private const ushort RunnerSlot = VoxelGeometry.RunnerSlot;
     private const ushort RecessSlot = VoxelGeometry.RecessSlot;
+    private const ushort MortarSlot = VoxelGeometry.MortarSlot;
 
     private readonly RoomPlan plan;
     private readonly KitRecipe kit;
@@ -80,6 +94,7 @@ internal sealed partial class VoxelKitBuilder
     private readonly int ceilingCubes;
     private readonly VoxelGrid grid = new();
     private readonly List<MuralPanel> murals = [];
+    private readonly List<VoxelPropPlacement> props = [];
 
     private int doorways, pilasters, hallColumns, cornerPiers, ribs, alcoves;
 
@@ -102,16 +117,26 @@ internal sealed partial class VoxelKitBuilder
     {
         long started = Stopwatch.GetTimestamp();
         Dictionary<(int X, int Z), float> ground = plan.Heights([PlanArea.Room, PlanArea.Corridor, PlanArea.Doorway]);
+        List<List<(Vector2 Point, float Height)>> loops = OpenGround.Walls(ground);
 
-        BuildShell(ground);
+        // Plan pilasters and recessed alcoves upfront so BuildShell thickens walls behind recessed alcoves while keeping
+        // plain outer walls lean (0.5 m) for fast load times on large layouts.
+        List<PilasterPlace> pilasterPlaces = kit.Pilasters is { } pil ? PlanPilasters(pil, ground) : [];
+        List<BlindArchBay> blindBays = kit.BlindArches is { } blind && kit.Pilasters is { } blindPil && pilasterPlaces.Count > 0
+            ? BlindArches.Plan(plan, blind, blindPil, pilasterPlaces, (l, r, inw) => Behind(l, r, inw, ground), ground)
+            : [];
+
+        BuildShell(ground, blindBays);
+        StampFloorFlagstoneJoints(ground);
+        StampWallMasonry(loops, ground);
         BuildTrims(ground);
         BuildRunners();
-        List<PilasterPlace> pilasterPlaces = kit.Pilasters is { } pil ? BuildPilasters(pil, ground) : [];
+        if (kit.Pilasters is { } pilDef) StampPilasters(pilasterPlaces, pilDef);
         if (kit.Columns is { } cols) BuildColumns(cols);
         if (kit.Ribs is { } rib && pilasterPlaces.Count > 0) BuildCeilingRibs(rib, pilasterPlaces);
-        if (kit.BlindArches is { } blind && kit.Pilasters is { } blindPil && pilasterPlaces.Count > 0)
-            BuildBlindArches(blind, blindPil, pilasterPlaces, ground);
+        if (kit.BlindArches is { } blindDef && blindBays.Count > 0) BuildBlindArches(blindDef, blindBays);
         if (kit.DoorArch is { } doorArch) BuildDoorArches(doorArch);
+        if (voxelKit.Props is { } propsDef) PlanVoxelProps(propsDef, blindBays, ground);
 
         MeshBuilder sconceMesh = new(LevelKit.SlotCount);
         (List<KitLight> lights, List<PresentationParticleDescriptor> embers) = kit.Sconces is { } sconce
@@ -121,18 +146,18 @@ internal sealed partial class VoxelKitBuilder
         (VoxelChunkData[] chunks, long solidVoxels) = grid.Export();
         double seconds = Stopwatch.GetElapsedTime(started).TotalSeconds;
         string summary = FormattableString.Invariant(
-            $"voxels ({voxelSize * 100:0.##} cm): {chunks.Length} chunks, {solidVoxels / 1_000_000.0:0.00}M cubes, {doorways} doors, {pilasters} pilasters, {hallColumns + cornerPiers} cols, {ribs} ribs, {alcoves} alcoves ({murals.Count} murals)");
-        return new VoxelGeometry(chunks, solidVoxels, murals, sconceMesh, lights, embers, seconds, summary);
+            $"voxels ({voxelSize * 100:0.##} cm): {chunks.Length} chunks, {solidVoxels / 1_000_000.0:0.00}M cubes, {doorways} doors, {pilasters} pilasters, {hallColumns + cornerPiers} cols, {ribs} ribs, {alcoves} alcoves ({murals.Count} murals), {props.Count} props");
+        return new VoxelGeometry(chunks, solidVoxels, murals, props, sconceMesh, lights, embers, seconds, summary);
     }
 
-    private void BuildShell(Dictionary<(int X, int Z), float> ground)
+    private void BuildShell(Dictionary<(int X, int Z), float> ground, IReadOnlyList<BlindArchBay> blindBays)
     {
         float step = plan.Rules.GridMetres;
-        int wallBandSquares = Math.Max(2, (int)MathF.Ceiling(voxelKit.WallThicknessMetres / step));
+        int wallBandSquares = Math.Max(1, (int)MathF.Ceiling(voxelKit.WallThicknessMetres / step));
         Dictionary<(int X, int Z), int> wallTops = [];
         int doorTop = ToVoxel(plan.Rules.DoorHeight);
 
-        // 1. Collect solid wall envelope squares surrounding every open square (watertight corners included).
+        // 1. Collect lean solid wall envelope squares surrounding every open square (watertight corners included).
         foreach (((int sx, int sz), float height) in ground)
         {
             int top = ToVoxel(height) + ceilingCubes;
@@ -149,18 +174,38 @@ internal sealed partial class VoxelKitBuilder
             }
         }
 
-        // 2. Fill solid walls around open space (merged into rectangles for fast chunk-sliced fills).
+        // 1b. Reinforce solid wall backing behind recessed alcoves so 0.78 m deep alcoves stay completely watertight
+        // even when plain outer walls use lean 0.5 m thickness.
+        float alcoveBack = MathF.Max(voxelKit.AlcoveWallThicknessMetres, voxelKit.WallThicknessMetres);
+        foreach (BlindArchBay bay in blindBays)
+        {
+            if (bay.Recess <= 0) continue;
+            int top = ToVoxel(bay.Spring + bay.Radius + 1.0f) + ceilingCubes;
+            float span = bay.Radius + 0.75f;
+            for (float d = step * .5f; d <= alcoveBack + step * .5f; d += step)
+            {
+                for (float s = -span; s <= span + 1e-3f; s += step)
+                {
+                    (int nx, int nz) = plan.Square(bay.Middle + bay.Along * s - bay.Inward * d);
+                    if (ground.ContainsKey((nx, nz))) continue;
+                    if (!wallTops.TryGetValue((nx, nz), out int existing) || top > existing)
+                        wallTops[(nx, nz)] = top;
+                }
+            }
+        }
+
+        // 2. Fill solid walls around open space (merged into rectangles; SquareCorner aligns exactly with OpenGround.Outlines).
         Dictionary<(int X, int Z), float> wallHeights = wallTops.ToDictionary(pair => pair.Key, pair => (float)pair.Value);
         foreach (WalkRectangle rect in WalkCells.Merge(wallHeights))
         {
-            Vector2 min = plan.Metres(new Vector2(rect.X0, rect.Z0)), max = plan.Metres(new Vector2(rect.X1 + 1, rect.Z1 + 1));
+            Vector2 min = SquareCorner(rect.X0, rect.Z0), max = SquareCorner(rect.X1 + 1, rect.Z1 + 1);
             FillUnityBox(min.X, max.X, min.Y, max.Y, -floorCubes, (int)rect.Height, WallSlot);
         }
 
         // 3. Fill floor and ceiling slabs across merged open rectangles, plus wall spandrels above doorways.
         foreach (WalkRectangle rect in WalkCells.Merge(ground.ToDictionary(pair => pair.Key, _ => 0f)))
         {
-            Vector2 min = plan.Metres(new Vector2(rect.X0, rect.Z0)), max = plan.Metres(new Vector2(rect.X1 + 1, rect.Z1 + 1));
+            Vector2 min = SquareCorner(rect.X0, rect.Z0), max = SquareCorner(rect.X1 + 1, rect.Z1 + 1);
             FillUnityBox(min.X, max.X, min.Y, max.Y, -floorCubes, 0, FloorSlot);
         }
 
@@ -175,7 +220,7 @@ internal sealed partial class VoxelKitBuilder
                 foreach ((int dx, int dz) in cardinal)
                     if (ground.TryGetValue((sx + dx, sz + dz), out float nh))
                         maxNeighborTop = Math.Max(maxNeighborTop, ToVoxel(nh) + ceilingCubes);
-                Vector2 min = plan.Metres(new Vector2(sx, sz)), max = plan.Metres(new Vector2(sx + 1, sz + 1));
+                Vector2 min = SquareCorner(sx, sz), max = SquareCorner(sx + 1, sz + 1);
                 FillUnityBox(min.X, max.X, min.Y, max.Y, doorTop, maxNeighborTop, WallSlot);
             }
             else
@@ -185,7 +230,7 @@ internal sealed partial class VoxelKitBuilder
         }
         foreach (WalkRectangle rect in WalkCells.Merge(ceilings))
         {
-            Vector2 min = plan.Metres(new Vector2(rect.X0, rect.Z0)), max = plan.Metres(new Vector2(rect.X1 + 1, rect.Z1 + 1));
+            Vector2 min = SquareCorner(rect.X0, rect.Z0), max = SquareCorner(rect.X1 + 1, rect.Z1 + 1);
             int ceilY = ToVoxel(rect.Height);
             FillUnityBox(min.X, max.X, min.Y, max.Y, ceilY, ceilY + ceilingCubes, CeilingSlot);
         }
@@ -198,7 +243,7 @@ internal sealed partial class VoxelKitBuilder
                 if (!ground.TryGetValue((sx + dx, sz + dz), out float low) || low >= high) continue;
                 if (plan.Open[(sx + dx, sz + dz)] == PlanArea.Doorway) continue;
                 int lowY = ToVoxel(low), highTop = ToVoxel(high) + ceilingCubes;
-                Vector2 min = plan.Metres(new Vector2(sx + dx, sz + dz)), max = plan.Metres(new Vector2(sx + dx + 1, sz + dz + 1));
+                Vector2 min = SquareCorner(sx + dx, sz + dz), max = SquareCorner(sx + dx + 1, sz + dz + 1);
                 float ux0 = min.X, ux1 = max.X, uz0 = min.Y, uz1 = max.Y;
                 // Thin 4-cube bulkhead along the shared edge on the lower square's side.
                 float thick = 4 * voxelSize;
@@ -275,6 +320,12 @@ internal sealed partial class VoxelKitBuilder
     }
 
     private int ToVoxel(float metres) => (int)MathF.Round(metres * invVoxel);
+
+    /// <summary>
+    /// Exact Unity-metre corner of grid square <c>(sx, sz)</c>, matching <see cref="OpenGround.Outlines"/> (which shifts
+    /// square corners by <c>-0.5</c> before <see cref="RoomPlan.Metres"/> adds <c>+0.5</c> back).
+    /// </summary>
+    private Vector2 SquareCorner(int sx, int sz) => plan.Metres(new Vector2(sx - .5f, sz - .5f));
 
     /// <summary>Fills a Unity-space horizontal rectangle <c>[ux0, ux1] x [uz0, uz1]</c> over voxel rows <c>[vy0, vy1)</c>.</summary>
     private void FillUnityBox(float ux0, float ux1, float uz0, float uz1, int vy0, int vy1, ushort slot, bool onlyIfEmpty = false)

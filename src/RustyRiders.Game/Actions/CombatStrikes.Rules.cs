@@ -3,6 +3,7 @@ using Rusty.Engine;
 using Rusty.Engine.Entities;
 using RustyRiders.Game.Actors;
 using RustyRiders.Game.Enemies;
+using RustyRiders.Game.Levels.Voxels;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Range;
 using RustyWorlds.Actors;
@@ -216,6 +217,11 @@ internal sealed partial class CombatStrikes
             if (end.Shot.By == actors.Player)
                 onPlayerPropHit?.Invoke(struckDef, propNotice);
         }
+        if (end.On == EndedOn.Wall)
+        {
+            Vector3 shotOrigin = end.Shot.At - end.Shot.Way * MathF.Max(0.01f, end.Shot.Gone);
+            onWorldImpact?.Invoke(shotOrigin, end.Shot.At, end.Shot.Way, VoxelImpactKind.Shot);
+        }
         if (end.On != EndedOn.NoGround)
             onBurst?.Invoke(end.Shot.At);
         if (end.Shot.By == actors.Player && end.On is EndedOn.Wall or EndedOn.Reach
@@ -303,6 +309,7 @@ internal sealed partial class CombatStrikes
 
     void IBlastRules.WentOff(in Burst blast, ReadOnlySpan<BurstMet> met)
     {
+        onWorldImpact?.Invoke(blast.At, blast.At, Vector3.UnitY, VoxelImpactKind.Blast);
         onBurst?.Invoke(blast.At);
         bool hitAnything = false;
         for (int i = 0; i < met.Length; i++)

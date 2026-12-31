@@ -1,0 +1,17 @@
+[
+  {
+    "type": "surface_set",
+    "id": "stoneroad",
+    "surfaces": {
+      "wall": { "color": "#8b8ca4", "roughness": 1.0 },
+      "plinth": { "color": "#6c6d84", "roughness": 1.0 },
+      "mortar": { "color": "#262436", "roughness": 1.0 },
+      "trim": { "color": "#c44d2b", "roughness": 0.95 },
+      "scorched": { "color": "#242029", "roughness": 1.0 },
+      "iron": { "color": "#272630", "roughness": 0.55, "metalness": 0.75 },
+      "wax": { "color": "#ede4cc", "roughness": 0.85 },
+      "flame": { "color": "#ffd25a", "roughness": 0.3, "glow": "#ffae36", "glow_strength": 2.8 },
+      "ceramic": { "color": "#c79a7b", "roughness": 0.8 }
+    }
+  }
+]

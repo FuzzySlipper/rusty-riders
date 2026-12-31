@@ -26,8 +26,67 @@ public sealed class VoxelLevelTests(ITestOutputHelper output)
             Assert.NotNull(recipe.Surfaces.Floor.Relief);
             Assert.NotNull(recipe.Surfaces.Ceiling.Relief);
             Assert.NotNull(recipe.Surfaces.Trim.Relief);
+            Assert.NotNull(recipe.Surfaces.Mortar);
+            Assert.NotNull(recipe.Surfaces.Scorched);
+            Assert.NotNull(recipe.Masonry);
+            Assert.NotNull(recipe.Damage);
+            Assert.NotNull(recipe.Props);
             Assert.NotNull(recipe.Surfaces.Mural);
             Assert.NotNull(recipe.AlcoveMurals);
+        });
+    }
+
+    [Fact]
+    public void StoneRoadMap_voxels_places_cubeobjects_has_two_material_walls_chips_scorches_and_protects_floor()
+    {
+        const string levelJson = """
+            {
+              "artRoot": "art",
+              "tileset": "StoneRoadMap",
+              "layout": "LevelLayout 3",
+              "seed": 1,
+              "wallHeight": 8,
+              "backgroundColor": [0.03, 0.028, 0.048],
+              "build": "voxels"
+            }
+            """;
+        using RidersHost.Session host = RidersHost.Create(contentOverrides: new Dictionary<string, string> { ["level.json"] = levelJson });
+        host.Call(engine =>
+        {
+            PreparationJobs jobs = new();
+            using RustyRidersProduct product = new(engine, jobs);
+            RidersHost.Driver driver = new(engine, product);
+            driver.EnterPlay();
+
+            LevelScene? level = product.Scenes.Level;
+            Assert.NotNull(level);
+            LevelVoxels? voxels = level.Voxels;
+            Assert.NotNull(voxels);
+            Assert.True(voxels.PlacedPropCount > 0, "Expected Voxel Lab .cubeobject props to be placed on alcoves/halls.");
+            Assert.DoesNotContain(level.Problems, p => !p.Contains("art/", StringComparison.OrdinalIgnoreCase));
+
+            // Regression check: doorway left wall must expose dressed WallSlot (1) in front with MortarSlot (8) 1 cube behind it.
+            SpatialHit doorLeft = engine.Spatial.PickVoxel(new(level.Session, new(-12.5f, 2.4f, 14.5f), System.Numerics.Vector3.UnitZ, 20f));
+            Assert.True(doorLeft.Present, "Expected doorway left wall ray to hit masonry.");
+            VoxelReadout frontCell = engine.Voxel.Read(new(level.Session, new VoxelAddress(doorLeft.VoxelX, doorLeft.VoxelY, doorLeft.VoxelZ)));
+            VoxelReadout backingCell = engine.Voxel.Read(new(level.Session, new VoxelAddress(doorLeft.VoxelX, doorLeft.VoxelY, doorLeft.VoxelZ + 1)));
+            Assert.Equal((uint)VoxelGeometry.WallSlot, frontCell.MaterialSlot);
+            Assert.Equal((uint)VoxelGeometry.MortarSlot, backingCell.MaterialSlot);
+
+            // Shoot straight down into the walkable floor at SpawnFeet: must NEVER carve pits below y = 0, only scorch.
+            System.Numerics.Vector3 floorHit = new(level.SpawnFeet.X, 0f, level.SpawnFeet.Z);
+            VoxelImpactResult floorImpact = level.ImpactWorld(floorHit + System.Numerics.Vector3.UnitY * 1.5f, floorHit, -System.Numerics.Vector3.UnitY, VoxelImpactKind.Shot);
+            Assert.Equal(0, floorImpact.ChippedCubes);
+            Assert.True(floorImpact.ScorchedCubes > 0, "Expected floor shot to scorch stone without digging a pit.");
+
+            // Impact the doorway left wall: must chip cubes AND leave a scorched rim.
+            VoxelImpactResult wallImpact = level.ImpactWorld(new(-12.5f, 2.4f, 14.5f), doorLeft.Point, System.Numerics.Vector3.UnitZ, VoxelImpactKind.Shot);
+            Assert.True(wallImpact.ChippedCubes > 0, "Expected wall shot to chip cubes out of the masonry.");
+            Assert.True(wallImpact.ScorchedCubes > 0, "Expected wall shot to leave a scorched rim.");
+
+            // Step gameplay physics/upkeep cleanly after the strike.
+            for (int i = 0; i < 6; i++) level.Step(1f / 60f);
+            output.WriteLine($"Placed props={voxels.PlacedPropCount}, wallFront={frontCell.MaterialSlot}, wallBack={backingCell.MaterialSlot}, wallImpact=({wallImpact.ChippedCubes} chipped, {wallImpact.ScorchedCubes} scorched), floorImpact=({floorImpact.ChippedCubes} chipped, {floorImpact.ScorchedCubes} scorched)");
         });
     }
 

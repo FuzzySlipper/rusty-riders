@@ -3,6 +3,7 @@ using Rusty.Engine;
 using Rusty.Engine.Entities;
 using RustyRiders.Game.Actors;
 using RustyRiders.Game.Enemies;
+using RustyRiders.Game.Levels.Voxels;
 using RustyRiders.Game.Mechanics;
 using RustyRiders.Game.Range;
 using RustyWorlds.Actors;
@@ -47,6 +48,7 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     private PhysicsProps? props;
     private Action<HitOutcome>? onHit;
     private Action<ActorId, ActionDefinition, Vector3>? onNoise;
+    private Action<Vector3, Vector3, Vector3, VoxelImpactKind>? onWorldImpact;
     private Action<string, string, float>? onPlayerMoment;
     private Action<Vector3>? onBurst;
     private Action<ActionDefinition, bool, bool>? onPlayerSwingEnded;
@@ -97,6 +99,8 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
     internal void AttachProps(PhysicsProps? rangeProps) => props = rangeProps;
 
     internal void BindNoise(Action<ActorId, ActionDefinition, Vector3>? noise) => onNoise = noise;
+
+    internal void BindWorldImpact(Action<Vector3, Vector3, Vector3, VoxelImpactKind>? worldImpact) => onWorldImpact = worldImpact;
 
     internal void BindPlayerCallbacks(
         Action<HitOutcome>? hit,
@@ -403,11 +407,13 @@ internal sealed partial class CombatStrikes : IStrikeRules, IBlastRules
         actors.Barriers.Clear(Reaching.Blow, eye, eye + aim * deed.Action.Delivery.Range, out SpatialHit wall);
         if (wall.Present)
         {
+            onWorldImpact?.Invoke(eye, wall.Point, aim, VoxelImpactKind.Melee);
             onBurst?.Invoke(wall.Point);
             onPlayerSwingEnded?.Invoke(deed.Action, false, true);
         }
         else
         {
+            onWorldImpact?.Invoke(eye, eye + aim * deed.Action.Delivery.Range, aim, VoxelImpactKind.Melee);
             onPlayerSwingEnded?.Invoke(deed.Action, false, false);
         }
     }

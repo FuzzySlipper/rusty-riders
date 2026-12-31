@@ -16,7 +16,9 @@ internal sealed partial class VoxelKitBuilder
         foreach (TrimDefinition trim in kit.Trims)
         {
             ushort slot = trim.Surface == KitSurface.Wall && trim.Anchor == TrimAnchor.Floor ? PlinthSlot : MapSurface(trim.Surface);
-            foreach (List<(Vector2 Point, float Height)> loop in OpenGround.Walls(plan.Heights(trim.Areas)))
+            // Use cardinal OpenGround.Outlines (instead of straightened 45-degree diagonals) so stepped chamfered
+            // room corners get clean cardinal ledges and cornices with zero 6.25 cm vertical fluting.
+            foreach (List<(Vector2 Point, float Height)> loop in OpenGround.Outlines(plan.Heights(trim.Areas)))
             {
                 for (int i = 0; i < loop.Count; i++)
                 {
@@ -31,9 +33,10 @@ internal sealed partial class VoxelKitBuilder
                         float maxOut = trim.Profile.Max(p => p[0]);
                         float maxH = trim.Profile.Max(p => p[1]);
                         int hCubes = Math.Max(2, ToVoxel(maxH));
-                        // Leave doorways clear of floor ledges.
+                        // Leave doorways clear of floor ledges, and stamp recessed dark mortar block joints.
                         StampWallTrimCleared(a, along, inward, length, 0, hCubes - 1, maxOut, slot, ground);
                         StampWallTrimCleared(a, along, inward, length, hCubes - 1, hCubes, MathF.Max(voxelSize, maxOut - voxelSize), slot, ground);
+                        StampLedgeJoints(a, along, inward, length, hCubes, maxOut, ground);
                     }
                     else
                     {
@@ -113,7 +116,7 @@ internal sealed partial class VoxelKitBuilder
         }
     }
 
-    private List<PilasterPlace> BuildPilasters(PilasterDefinition pilaster, Dictionary<(int X, int Z), float> ground)
+    private List<PilasterPlace> PlanPilasters(PilasterDefinition pilaster, Dictionary<(int X, int Z), float> ground)
     {
         List<PilasterPlace> places = [];
         int run = 0;
@@ -135,13 +138,16 @@ internal sealed partial class VoxelKitBuilder
                 }
             }
         }
+        return places;
+    }
 
+    private void StampPilasters(List<PilasterPlace> places, PilasterDefinition pilaster)
+    {
         foreach (PilasterPlace place in places)
         {
             StampPilaster(place, pilaster);
             pilasters++;
         }
-        return places;
     }
 
     private void StampPilaster(PilasterPlace place, PilasterDefinition pilaster)
@@ -241,16 +247,26 @@ internal sealed partial class VoxelKitBuilder
             }
         }
 
-        // Dressed shaft with recessed rustication joints every 10 cubes (62.5 cm) for unmistakable voxel stonework depth.
+        // Dressed shaft with recessed dark Mortar rustication joints every 10 cubes (62.5 cm) and staggered vertical
+        // mortar joints on alternate courses so terracotta corner piers and hall columns read with bold comic outlines.
         float shaftHalf = column.Width / 2;
         FillOriented(at, side, front, -shaftHalf, shaftHalf, -shaftHalf, shaftHalf, plinthTop, shaftTop, shaftSlot);
         if (column.Stones)
         {
             float insetHalf = MathF.Max(voxelSize * 2, shaftHalf - voxelSize);
-            for (int y = plinthTop + 10; y < shaftTop - 4; y += 10)
+            int course = 0;
+            for (int y = plinthTop + 10; y < shaftTop - 4; y += 10, course++)
             {
                 CarveOriented(at, side, front, -shaftHalf, shaftHalf, -shaftHalf, shaftHalf, y, y + 1);
-                FillOriented(at, side, front, -insetHalf, insetHalf, -insetHalf, insetHalf, y, y + 1, PlinthSlot);
+                FillOriented(at, side, front, -insetHalf, insetHalf, -insetHalf, insetHalf, y, y + 1, MortarSlot);
+
+                // Staggered vertical mortar seam on each face of the course above.
+                int yNext = Math.Min(shaftTop, y + 10);
+                float off = (course & 1) == 0 ? 0f : shaftHalf * .42f;
+                CarveOriented(at, side, front, off - voxelSize * .5f, off + voxelSize * .5f, -shaftHalf, shaftHalf, y + 1, yNext);
+                FillOriented(at, side, front, off - voxelSize * .5f, off + voxelSize * .5f, -insetHalf, insetHalf, y + 1, yNext, MortarSlot);
+                CarveOriented(at, side, front, -shaftHalf, shaftHalf, -off - voxelSize * .5f, -off + voxelSize * .5f, y + 1, yNext);
+                FillOriented(at, side, front, -insetHalf, insetHalf, -off - voxelSize * .5f, -off + voxelSize * .5f, y + 1, yNext, MortarSlot);
             }
         }
 
@@ -343,10 +359,8 @@ internal sealed partial class VoxelKitBuilder
         }
     }
 
-    private void BuildBlindArches(BlindArchDefinition arch, PilasterDefinition pilaster, List<PilasterPlace> places,
-        Dictionary<(int X, int Z), float> ground)
+    private void BuildBlindArches(BlindArchDefinition arch, IReadOnlyList<BlindArchBay> bays)
     {
-        List<BlindArchBay> bays = BlindArches.Plan(plan, arch, pilaster, places, (l, r, inw) => Behind(l, r, inw, ground), ground);
         AlcoveMuralDefinition? muralDef = voxelKit.Surfaces.Mural is not null ? voxelKit.AlcoveMurals : null;
         Random rng = new(unchecked(seed * 7919 + 4_000_037));
 
@@ -466,6 +480,75 @@ internal sealed partial class VoxelKitBuilder
         int left = face is SpatialFace.PosZ or SpatialFace.NegX ? h0 : h1;
         murals.Add(new MuralPanel(variant, face, left, yLow, width, height));
     }
+
+    /// <summary>
+    /// Plans breakable Voxel Lab <c>.cubeobject</c> prop placements: alcove sill votive candles and clay urns,
+    /// room-corner iron braziers, and scattered stone rubble clusters along wall plinths.
+    /// </summary>
+    private void PlanVoxelProps(VoxelPropsDefinition propsDef, IReadOnlyList<BlindArchBay> bays,
+        Dictionary<(int X, int Z), float> ground)
+    {
+        Random rng = new(unchecked(seed * 7919 + 8_000_021));
+        int sillCount = 0;
+
+        // 1. Alcove sill vignettes: votive candle cluster + ceramic urn standing on each recessed alcove shelf.
+        foreach (BlindArchBay bay in bays)
+        {
+            if (bay.Recess <= 0 || rng.NextDouble() >= propsDef.AlcoveChance) continue;
+            float shelfY = ToVoxel(bay.Sill) * voxelSize;
+            float depthIn = -MathF.Min(bay.Recess * .45f, .32f);
+            float yaw = YawFromUnity(bay.Inward);
+
+            Vector2 candleUnity = bay.Middle + bay.Along * ((float)(rng.NextDouble() - .5) * .35f - .22f) + bay.Inward * depthIn;
+            bool addLight = sillCount < 18 && propsDef.CandleLightIntensity > 0;
+            props.Add(new VoxelPropPlacement("votive_candles", OpenGround.Gltf(candleUnity, shelfY), yaw + (float)(rng.NextDouble() * 30 - 15),
+                addLight ? propsDef.CandleLightIntensity : 0, propsDef.CandleLightRange, .42f));
+            sillCount++;
+
+            if (rng.NextDouble() < .80)
+            {
+                Vector2 urnUnity = bay.Middle + bay.Along * (.28f + (float)(rng.NextDouble() * .25f)) + bay.Inward * (depthIn + .04f);
+                props.Add(new VoxelPropPlacement("clay_urn", OpenGround.Gltf(urnUnity, shelfY), yaw + (float)(rng.NextDouble() * 360)));
+            }
+        }
+
+        // 2. Iron floor braziers beside room doorways (flanking the runner cleanly off the walk path).
+        int braziers = 0;
+        foreach (PlanDoorway doorway in plan.Doorways)
+        {
+            if (rng.NextDouble() >= propsDef.CornerBrazierChance) continue;
+            Vector2 into = doorway.IntoRoom, across = new(-into.Y, into.X);
+            float side = (braziers & 1) == 0 ? 1f : -1f;
+            Vector2 at = doorway.Centre + into * (plan.Rules.WallMetres + 1.35f) + across * (side * (plan.Rules.DoorWidth * .5f + 1.15f));
+            if (!plan.Open.TryGetValue(plan.Square(at), out PlanArea area) || area != PlanArea.Room) continue;
+            bool addLight = braziers < 8 && propsDef.BrazierLightIntensity > 0;
+            props.Add(new VoxelPropPlacement("iron_brazier", OpenGround.Gltf(at, 0), (float)(rng.NextDouble() * 90),
+                addLight ? propsDef.BrazierLightIntensity : 0, propsDef.BrazierLightRange, .95f));
+            braziers++;
+        }
+
+        // 3. Scattered breakable stone rubble chunks along straight room wall plinths.
+        float ledgeOut = kit.Trims.Where(t => t.Anchor == TrimAnchor.Floor && t.Collides)
+            .Select(t => t.Profile.Max(p => p[0])).DefaultIfEmpty(.5f).Max();
+        foreach (List<(Vector2 Point, float Height)> loop in OpenGround.Walls(ground))
+        {
+            for (int i = 0; i < loop.Count; i++)
+            {
+                if (plan.Rules.Area(loop[i].Height) != PlanArea.Room) continue;
+                Vector2 a = plan.Metres(loop[i].Point), b = plan.Metres(loop[(i + 1) % loop.Count].Point);
+                float length = Vector2.Distance(a, b);
+                if (length < 5f || rng.NextDouble() >= propsDef.RubbleChance) continue;
+                Vector2 along = Vector2.Normalize(b - a), inward = new(-along.Y, along.X);
+                Vector2 at = a + along * (1.8f + (float)rng.NextDouble() * (length - 3.6f)) + inward * (ledgeOut + .45f);
+                if (!plan.Open.TryGetValue(plan.Square(at), out PlanArea area) || area != PlanArea.Room) continue;
+                if (plan.Doorways.Any(d => Vector2.Distance(at, d.Centre + d.IntoRoom * plan.Rules.WallMetres) < 3.2f)) continue;
+                props.Add(new VoxelPropPlacement("stone_rubble", OpenGround.Gltf(at, 0), (float)(rng.NextDouble() * 360)));
+            }
+        }
+    }
+
+    private static float YawFromUnity(Vector2 unityInward) =>
+        MathF.Atan2(-unityInward.X, unityInward.Y) * (180f / MathF.PI);
 
     private bool Behind(Vector2 left, Vector2 right, Vector2 inward, Dictionary<(int X, int Z), float> ground)
     {

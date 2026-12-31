@@ -41,6 +41,7 @@ internal sealed class Play : IDisposable
     private LevelRoster? actors;
     private CombatStrikes? strikes;
     private WorldHandling? handling;
+    private LevelScene? currentLevel;
     private RangeScene? range;
     private float useRemaining;
 
@@ -120,6 +121,7 @@ internal sealed class Play : IDisposable
             () => walker.Motion.ControlledVelocity,
             (enemy, lungeStep, dt) => Enemies.MoveLungeStep(enemy, in lungeStep, dt));
         strikes.BindNoise((by, action, at) => Enemies.ReportCombatNoise(by, action, at));
+        strikes.BindWorldImpact((origin, point, direction, kind) => currentLevel?.ImpactWorld(origin, point, direction, kind));
 
         handling = new WorldHandling(
             actors,
@@ -142,6 +144,7 @@ internal sealed class Play : IDisposable
 
         if (scene is LevelScene level)
         {
+            currentLevel = level;
             range = null;
             Enemies.Attach(actors, strikes, playerSenseCue: playerCue);
             Enemies.Enter(level, depth, seed);
@@ -150,6 +153,7 @@ internal sealed class Play : IDisposable
         }
         else if (scene is RangeScene rangeScene)
         {
+            currentLevel = null;
             range = rangeScene;
             strikes.AttachProps(rangeScene.Props);
             Enemies.Attach(actors, strikes, rangeScene.SetTargetCount, playerCue);
@@ -161,6 +165,7 @@ internal sealed class Play : IDisposable
         }
         else
         {
+            currentLevel = null;
             range = null;
             Enemies.Attach(actors, strikes, playerSenseCue: playerCue);
             Enemies.Leave();
@@ -340,6 +345,8 @@ internal sealed class Play : IDisposable
             walker.Step(frame, jump, seconds, Vitals.MovementScale, Vitals.Knockback(walker.Feet), push: Combat.TakePush(),
                 calm: Combat.CurrentCalm(Using, walker.OnFoot.Crouched));
         Combat.FlushStepCues();
+
+        currentLevel?.Step(seconds);
 
         if (range is { } r)
         {

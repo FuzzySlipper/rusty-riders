@@ -7,9 +7,10 @@ namespace RustyRiders.Game.Levels.Voxels;
 
 /// <summary>
 /// A world's small-voxel level build recipe (<c>content/levels/voxels/&lt;tileset&gt;.json</c>): cube size, chunk edge,
-/// Engine corner occlusion, structural thicknesses, the French-comic voxel shader, typed material surfaces with optional
-/// half-cube relief patterns (<see cref="CubeReliefRequest"/>), selective high-res alcove mural settings, and the
-/// world's atmosphere and three-band comic cel shading.
+/// Engine corner occlusion, structural thicknesses, two-material megalith masonry sizing, French-comic voxel shader,
+/// typed material surfaces with optional half-cube relief patterns (<see cref="CubeReliefRequest"/>), selective
+/// high-res alcove mural settings, combat damage &amp; debris tuning, Voxel Lab <c>.cubeobject</c> prop placement, and
+/// the world's atmosphere and three-band comic cel shading.
 /// </summary>
 internal sealed record VoxelKitRecipe(
     double VoxelMetres,
@@ -22,7 +23,11 @@ internal sealed record VoxelKitRecipe(
     float Roughness,
     string Shader,
     VoxelSurfaces Surfaces,
+    float AlcoveWallThicknessMetres = 1.0f,
+    VoxelMasonryDefinition? Masonry = null,
     AlcoveMuralDefinition? AlcoveMurals = null,
+    VoxelDamageDefinition? Damage = null,
+    VoxelPropsDefinition? Props = null,
     AtmosphereDefinition? Atmosphere = null,
     ComicShadingDefinition? Shading = null)
 {
@@ -35,20 +40,24 @@ internal sealed record VoxelKitRecipe(
         Authored.Require(recipe.ChunkSize == VoxelGrid.Edge, path, "chunkSize", $"must be {VoxelGrid.Edge}.");
         Authored.Require(recipe.CornerOcclusion is >= 0 and <= 1, path, "cornerOcclusion", "must be in [0, 1].");
         Authored.Positive(path, "wallThicknessMetres", recipe.WallThicknessMetres);
+        Authored.Positive(path, "alcoveWallThicknessMetres", recipe.AlcoveWallThicknessMetres);
         Authored.Positive(path, "floorThicknessMetres", recipe.FloorThicknessMetres);
         Authored.Positive(path, "ceilingThicknessMetres", recipe.CeilingThicknessMetres);
         Authored.AtLeast(path, "normalScale", recipe.NormalScale, 0);
         Authored.Require(recipe.Roughness is >= 0 and <= 1, path, "roughness", "must be in [0, 1].");
         Authored.Require(!string.IsNullOrWhiteSpace(recipe.Shader), path, "shader", "must not be empty.");
         recipe.Surfaces.Validate(path);
+        recipe.Masonry?.Validate(path);
         recipe.AlcoveMurals?.Validate(path);
+        recipe.Damage?.Validate(path);
+        recipe.Props?.Validate(path);
         recipe.Atmosphere?.Validate(path, "atmosphere");
         recipe.Shading?.Validate(path);
         return recipe;
     }
 }
 
-/// <summary>The seven voxel palette surfaces plus the optional clamped wall-mural surface.</summary>
+/// <summary>The nine voxel palette surfaces (including distinct mortar and scorched stone) plus optional mural surface.</summary>
 internal sealed record VoxelSurfaces(
     VoxelSurfaceDefinition Wall,
     VoxelSurfaceDefinition Plinth,
@@ -57,6 +66,8 @@ internal sealed record VoxelSurfaces(
     VoxelSurfaceDefinition Trim,
     VoxelSurfaceDefinition Runner,
     VoxelSurfaceDefinition Recess,
+    VoxelSurfaceDefinition Mortar,
+    VoxelSurfaceDefinition Scorched,
     VoxelSurfaceDefinition? Mural = null)
 {
     internal void Validate(string path)
@@ -68,7 +79,83 @@ internal sealed record VoxelSurfaces(
         Trim.Validate(path, "surfaces.trim");
         Runner.Validate(path, "surfaces.runner");
         Recess.Validate(path, "surfaces.recess");
+        Mortar.Validate(path, "surfaces.mortar");
+        Scorched.Validate(path, "surfaces.scorched");
         Mural?.Validate(path, "surfaces.mural");
+    }
+}
+
+/// <summary>Course heights and stone block widths for two-material (dressed stone + distinct mortar) masonry.</summary>
+internal sealed record VoxelMasonryDefinition(
+    float MinCourseMetres,
+    float MaxCourseMetres,
+    float MinStoneMetres,
+    float MaxStoneMetres,
+    float FloorSlabMetres,
+    float LedgeBlockMetres)
+{
+    internal void Validate(string path)
+    {
+        Authored.Positive(path, "masonry.minCourseMetres", MinCourseMetres);
+        Authored.Require(MaxCourseMetres >= MinCourseMetres, path, "masonry.maxCourseMetres", "must be >= minCourseMetres.");
+        Authored.Positive(path, "masonry.minStoneMetres", MinStoneMetres);
+        Authored.Require(MaxStoneMetres >= MinStoneMetres, path, "masonry.maxStoneMetres", "must be >= minStoneMetres.");
+        Authored.Positive(path, "masonry.floorSlabMetres", FloorSlabMetres);
+        Authored.Positive(path, "masonry.ledgeBlockMetres", LedgeBlockMetres);
+    }
+}
+
+/// <summary>Combat impact chipping, scorch radius, dynamic prop impulses, and flying debris tuning.</summary>
+internal sealed record VoxelDamageDefinition(
+    float ShotRadiusCubes,
+    float MeleeRadiusCubes,
+    float BlastRadiusCubes,
+    float ScorchMarginCubes,
+    float ShotImpulse,
+    float ShotEnergy,
+    float MeleeImpulse,
+    float MeleeEnergy,
+    float BlastImpulse,
+    float BlastEnergy,
+    float DebrisSpeed,
+    uint MaxDebris)
+{
+    internal void Validate(string path)
+    {
+        Authored.Positive(path, "damage.shotRadiusCubes", ShotRadiusCubes);
+        Authored.Positive(path, "damage.meleeRadiusCubes", MeleeRadiusCubes);
+        Authored.Positive(path, "damage.blastRadiusCubes", BlastRadiusCubes);
+        Authored.AtLeast(path, "damage.scorchMarginCubes", ScorchMarginCubes, 0);
+        Authored.Positive(path, "damage.shotImpulse", ShotImpulse);
+        Authored.Positive(path, "damage.shotEnergy", ShotEnergy);
+        Authored.Positive(path, "damage.meleeImpulse", MeleeImpulse);
+        Authored.Positive(path, "damage.meleeEnergy", MeleeEnergy);
+        Authored.Positive(path, "damage.blastImpulse", BlastImpulse);
+        Authored.Positive(path, "damage.blastEnergy", BlastEnergy);
+        Authored.Positive(path, "damage.debrisSpeed", DebrisSpeed);
+        Authored.Require(MaxDebris > 0, path, "damage.maxDebris", "must be positive.");
+    }
+}
+
+/// <summary>Placement chances and light intensities for breakable Voxel Lab <c>.cubeobject</c> room props.</summary>
+internal sealed record VoxelPropsDefinition(
+    float AlcoveChance,
+    float CornerBrazierChance,
+    float RubbleChance,
+    float CandleLightIntensity,
+    float CandleLightRange,
+    float BrazierLightIntensity,
+    float BrazierLightRange)
+{
+    internal void Validate(string path)
+    {
+        Authored.Require(AlcoveChance is >= 0 and <= 1, path, "props.alcoveChance", "must be in [0, 1].");
+        Authored.Require(CornerBrazierChance is >= 0 and <= 1, path, "props.cornerBrazierChance", "must be in [0, 1].");
+        Authored.Require(RubbleChance is >= 0 and <= 1, path, "props.rubbleChance", "must be in [0, 1].");
+        Authored.AtLeast(path, "props.candleLightIntensity", CandleLightIntensity, 0);
+        Authored.Positive(path, "props.candleLightRange", CandleLightRange);
+        Authored.AtLeast(path, "props.brazierLightIntensity", BrazierLightIntensity, 0);
+        Authored.Positive(path, "props.brazierLightRange", BrazierLightRange);
     }
 }
 
