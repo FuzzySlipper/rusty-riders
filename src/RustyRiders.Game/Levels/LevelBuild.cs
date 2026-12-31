@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Rusty.Engine;
 using RustyRiders.Game.Levels.Kit;
+using RustyRiders.Game.Levels.Voxels;
 using RustyWorlds.Developing;
 
 namespace RustyRiders.Game.Levels;
@@ -24,6 +25,7 @@ internal sealed class LevelBuild : IDisposable
     private readonly LevelData data;
     private readonly LayoutDefinition layout;
     private readonly KitRecipe? kit;
+    private readonly VoxelKitRecipe? voxelKit;
     private readonly long started = Stopwatch.GetTimestamp(); // load-cost evidence only, never simulation time
     private PreparationJob<LevelBlueprint>? job;
     private LevelScene? scene;
@@ -37,7 +39,7 @@ internal sealed class LevelBuild : IDisposable
         this.engine = engine;
         this.jobs = jobs;
         this.rules = rules;
-        (data, layout, kit) = Inputs(engine, rules, settings);
+        (data, layout, kit, voxelKit) = Inputs(engine, rules, settings);
         Settings = settings;
         Seed = seed;
         Begin();
@@ -62,10 +64,10 @@ internal sealed class LevelBuild : IDisposable
     /// <summary>Builds a level of <paramref name="settings"/> at once, from <paramref name="seed"/> on, keeping the last when every attempt is rejected.</summary>
     internal static LevelScene Now(IEngineContext engine, LevelRules rules, LevelSettings settings, ref int seed)
     {
-        (LevelData data, LayoutDefinition layout, KitRecipe? kit) = Inputs(engine, rules, settings);
+        (LevelData data, LayoutDefinition layout, KitRecipe? kit, VoxelKitRecipe? voxelKit) = Inputs(engine, rules, settings);
         for (int attempt = 1; ; attempt++)
         {
-            LevelScene built = new(engine, settings, data, layout, seed, rules, LevelBlueprint.Make(data, layout, seed, rules, kit), deferred: false);
+            LevelScene built = new(engine, settings, data, layout, seed, rules, LevelBlueprint.Make(data, layout, seed, rules, kit, voxelKit), deferred: false);
             if (built.Playable || attempt >= rules.Points.LevelAttempts) return built;
             built.Dispose();
             seed++;
@@ -112,7 +114,7 @@ internal sealed class LevelBuild : IDisposable
         {
             long placing = Stopwatch.GetTimestamp();
             bool ready;
-            using (settlePart.Time()) ready = scene.Settle();
+            using (settlePart.Time()) ready = scene.Settle(budgetSeconds);
             if (!ready) return null;
             pointsSeconds = Stopwatch.GetElapsedTime(placing).TotalSeconds;
             settled = true;
@@ -136,17 +138,24 @@ internal sealed class LevelBuild : IDisposable
     private void Begin()
     {
         attempts++;
-        (LevelData data, LayoutDefinition layout, int seed, LevelRules rules, KitRecipe? kit) = (this.data, this.layout, Seed, this.rules, this.kit);
-        job = jobs.Run(_ => LevelBlueprint.Make(data, layout, seed, rules, kit));
+        (LevelData data, LayoutDefinition layout, int seed, LevelRules rules, KitRecipe? kit, VoxelKitRecipe? voxelKit) =
+            (this.data, this.layout, Seed, this.rules, this.kit, this.voxelKit);
+        job = jobs.Run(_ => LevelBlueprint.Make(data, layout, seed, rules, kit, voxelKit));
     }
 
     // What a level of these settings is made from, read through the Engine's content on the update.
-    private static (LevelData Data, LayoutDefinition Layout, KitRecipe? Kit) Inputs(IEngineContext engine, LevelRules rules, LevelSettings settings)
+    private static (LevelData Data, LayoutDefinition Layout, KitRecipe? Kit, VoxelKitRecipe? VoxelKit) Inputs(
+        IEngineContext engine, LevelRules rules, LevelSettings settings)
     {
         LevelData data = LevelData.Load(engine, settings.Tileset);
         LayoutDefinition layout = data.Layouts.FirstOrDefault(layout => layout.Id == settings.Layout)
             ?? throw new InvalidOperationException($"content/levels/layouts.json has no layout '{settings.Layout}'.");
-        KitRecipe? kit = settings.Build == LevelSettings.KitBuild ? KitRecipe.Load(engine, data.Tileset.Id, rules.Plan, data.Generator.CellSize) : null;
-        return (data, layout, kit);
+        KitRecipe? kit = settings.Build is LevelSettings.KitBuild or LevelSettings.VoxelsBuild
+            ? KitRecipe.Load(engine, data.Tileset.Id, rules.Plan, data.Generator.CellSize)
+            : null;
+        VoxelKitRecipe? voxelKit = settings.Build == LevelSettings.VoxelsBuild
+            ? VoxelKitRecipe.Load(engine, data.Tileset.Id)
+            : null;
+        return (data, layout, kit, voxelKit);
     }
 }

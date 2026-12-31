@@ -20,7 +20,7 @@ internal sealed class RidersDeveloperPages(
     PlayTime playTime,
     RidersDeveloper developer)
 {
-    private static readonly string[] Builds = [LevelSettings.TilesBuild, LevelSettings.ShellsBuild, LevelSettings.SweepsBuild, LevelSettings.KitBuild];
+    private static readonly string[] Builds = [LevelSettings.TilesBuild, LevelSettings.ShellsBuild, LevelSettings.SweepsBuild, LevelSettings.KitBuild, LevelSettings.VoxelsBuild];
 
     internal IEnumerable<DeveloperPage> All()
     {

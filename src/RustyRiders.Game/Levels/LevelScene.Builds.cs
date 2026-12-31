@@ -2,10 +2,11 @@ using System.Numerics;
 using Rusty.Engine;
 using RustyRiders.Game.Art;
 using RustyRiders.Game.Levels.Kit;
+using RustyRiders.Game.Levels.Voxels;
 
 namespace RustyRiders.Game.Levels;
 
-/// <summary>The generated builds a level may stand on in place of its tiles: shells, sweeps or the parametric kit.</summary>
+/// <summary>The generated builds a level may stand on in place of its tiles: shells, sweeps, the parametric kit, or voxels.</summary>
 internal sealed partial class LevelScene
 {
     /// <summary>
@@ -89,6 +90,40 @@ internal sealed partial class LevelScene
         }
         IGeneratedLevel made = generated;
         return () => $"{made.Summary}, {dressed} props";
+    }
+
+    /// <summary>
+    /// The world's small-voxel build over the room plan: sparse 32x32x32 chunks admitted directly to the Engine voxel
+    /// session (which supplies both drawn meshes with half-cube relief / selective alcove murals and exact spatial
+    /// collision), plus the shared sculpted torch sconces.
+    /// </summary>
+    private Func<string>? BuildVoxels(VoxelKitRecipe voxelKit, VoxelGeometry geometry, KitRecipe? kit, bool deferred)
+    {
+        Vector4 p1 = voxelKit.Shading is { } cel ? new(cel.Strength, cel.ShadowCutoff, cel.HighlightCutoff, cel.Softness) : Vector4.Zero;
+        Vector4 p2 = voxelKit.Shading is { } lv ? new(lv.ShadowFloor, lv.MidLevel, lv.HighlightBoost, lv.CoolShadowTint) : Vector4.Zero;
+        (MaterialShader, string) comicIron = (
+            new MaterialShader(materials.Shader(voxelKit.Shader), new Vector4(0, 0, .35f, 1), p1, p2, new Vector4(16, 16, 0, 0)),
+            FormattableString.Invariant($"{voxelKit.Shader}|iron|{p1.X},{p1.Y},{p1.Z},{p1.W}|{p2.X},{p2.Y},{p2.Z},{p2.W}"));
+        Material iron = materials.Solid(new Color(.055f, .052f, .078f, 1), .58f, comicIron);
+        Material flame = kit?.Sconces is { } sc
+            ? materials.Glow(Content.Authored.Color(sc.FlameColor), sc.FlameEmission)
+            : iron;
+        Material flameCore = kit?.Sconces is { } sc2
+            ? materials.Glow(Content.Authored.Color(sc2.FlameCoreColor ?? [1f, .90f, .45f]), sc2.FlameCoreEmission)
+            : flame;
+        // Sconces.Build writes into LevelKit slot indices (FlameSlot=5, IronSlot=6, FlameCoreSlot=7).
+        Material[] sconceMaterials = [iron, iron, iron, iron, iron, flame, iron, flameCore];
+        try
+        {
+            generated = new LevelVoxels(engine, Session, voxelKit, geometry, sconceMaterials, deferred);
+        }
+        catch (EngineCallException error)
+        {
+            problems.Add($"voxels: {error.Message}");
+            return null;
+        }
+        IGeneratedLevel made = generated;
+        return () => made.Summary;
     }
 
     /// <summary>A generated build's collision meshes as their own assets (its sections are drawn by <see cref="SectionFacts"/>).</summary>

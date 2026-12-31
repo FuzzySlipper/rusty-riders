@@ -834,7 +834,7 @@ public sealed class RustyRidersProduct : IEngineProduct, IDebugCommandModuleSour
     /// <summary>Rebuilds the current level as another build (developer override); returns why it could not, or null.</summary>
     private string? RebuildAs(string build)
     {
-        string[] builds = [LevelSettings.TilesBuild, LevelSettings.ShellsBuild, LevelSettings.SweepsBuild, LevelSettings.KitBuild];
+        string[] builds = [LevelSettings.TilesBuild, LevelSettings.ShellsBuild, LevelSettings.SweepsBuild, LevelSettings.KitBuild, LevelSettings.VoxelsBuild];
         if (!builds.Contains(build)) return $"Builds are {string.Join(", ", builds)}.";
         if (!scenes.ShowingLevel) return "Not in a level.";
         try

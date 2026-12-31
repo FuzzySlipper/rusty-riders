@@ -1,0 +1,331 @@
+using System.Diagnostics;
+using System.Numerics;
+using Rusty.Engine;
+using RustyRiders.Game.Art;
+using RustyRiders.Game.Levels.Kit;
+using RustyWorlds.Developing;
+
+namespace RustyRiders.Game.Levels.Voxels;
+
+/// <summary>
+/// A small-voxel level's Engine resources, made from its <see cref="VoxelGeometry"/>: the Engine voxel session's
+/// resident 32x32x32 chunks (which provide both drawn geometry and exact spatial collision), half-cube relief patterns
+/// (<see cref="CubeReliefRequest"/>), selective high-res clamped alcove murals (<see cref="VoxelSceneFaceMaterialBinding"/>),
+/// and the matching sculpted iron sconces, flickering lights, and rising ember emitters.
+/// </summary>
+internal sealed class LevelVoxels : IGeneratedLevel
+{
+    private const int ChunksPerBatch = 16;
+    private const int ImmediateBatch = 64;
+    private static ulong nextLightId = 1, nextEmitterId = 1;
+    private static readonly Part admitPart = new("voxel-admit");
+
+    private readonly IEngineContext engine;
+    private readonly SpatialSession session;
+    private readonly VoxelKitRecipe recipe;
+    private readonly List<RenderResource> ownedResources = [];
+    private readonly List<Material> ownedMaterials = [];
+    private readonly List<string> problems = [];
+    private readonly VoxelSceneMaterialBinding[] baseBindings;
+    private readonly VoxelSceneFaceMaterialBinding[] faceBindings;
+    private readonly List<KitLight> sconces;
+    private readonly List<PresentationParticleDescriptor> embers;
+    private readonly List<(ulong Id, Light Light, KitLight Spec)> lights = [];
+    private readonly List<PresentationEmitter> emitters = [];
+    private readonly MeshResource? sconceMesh;
+    private readonly Appearance? sconceAppearance;
+    private readonly string built;
+    private readonly double rasterizeSeconds;
+    private readonly Queue<VoxelChunkData> plainQueue = [];
+    private readonly Queue<VoxelChunkData> statedQueue = [];
+    private readonly int totalChunks;
+
+    private VoxelScenePresentation? presentation;
+    private bool settled;
+    private double admitSeconds, longestUpdate;
+    private int admitUpdates;
+    private double lastAnimatedSeconds = double.NaN;
+
+    /// <param name="sconceMaterials">Slot-order materials matching <see cref="LevelKit"/> for the shared sconce mesh (flame, iron, flame-core).</param>
+    internal LevelVoxels(IEngineContext engine, SpatialSession session, VoxelKitRecipe recipe, VoxelGeometry geometry,
+        Material[] sconceMaterials, bool deferred)
+    {
+        this.engine = engine;
+        this.session = session;
+        this.recipe = recipe;
+        built = geometry.Summary;
+        rasterizeSeconds = geometry.RasterizeSeconds;
+        sconces = geometry.Sconces;
+        embers = geometry.Embers;
+        totalChunks = geometry.Chunks.Length;
+
+        engine.Voxel.ConfigureVertexOcclusion(new(session, recipe.CornerOcclusion));
+
+        RenderResourceReference shader = OpenShader(recipe.Shader);
+        (baseBindings, faceBindings) = CreatePalette(shader, geometry.Murals);
+
+        if (geometry.SconceMesh.TriangleCount > 0)
+        {
+            sconceMesh = geometry.SconceMesh.Create(engine, sconceMaterials);
+            sconceAppearance = engine.Graphics.CreateMeshAppearance(sconceMesh);
+        }
+
+        foreach (VoxelChunkData chunk in geometry.Chunks)
+        {
+            if (chunk.States is not null) statedQueue.Enqueue(chunk);
+            else plainQueue.Enqueue(chunk);
+        }
+
+        if (!deferred)
+        {
+            long started = Stopwatch.GetTimestamp();
+            while (plainQueue.Count > 0) AdmitPlainBatch(ImmediateBatch, deferred: false);
+            while (statedQueue.Count > 0) AdmitStatedBatch(ImmediateBatch, deferred: false);
+            settled = true;
+            admitSeconds = longestUpdate = Stopwatch.GetElapsedTime(started).TotalSeconds;
+            admitUpdates = 1;
+        }
+    }
+
+    public Transform Placement { get; } = new(Vector3.Zero, Quaternion.Identity, Vector3.One);
+    public string Summary => FormattableString.Invariant(
+        $"{built}, rasterize {rasterizeSeconds:0.000} s, admit {admitSeconds:0.000} s over {admitUpdates} updates (longest {longestUpdate * 1000:0.0} ms)");
+    public IEnumerable<Appearance> Sections => sconceAppearance is null ? [] : [sconceAppearance];
+    public IReadOnlyList<MeshResource> Collision => [];
+    internal IEnumerable<LightDescriptor> LightDescriptors => sconces.Select(s => s.Descriptor);
+    internal IReadOnlyList<string> Problems => problems;
+    internal double RasterizeSeconds => rasterizeSeconds;
+    internal double AdmitSeconds => admitSeconds;
+    internal double LongestUpdateSeconds => longestUpdate;
+    internal int ChunkCount => totalChunks;
+
+    /// <summary>
+    /// Advances time-sliced chunk admission within <paramref name="budgetSeconds"/>; returns true once every resident
+    /// chunk's collider and mesh are installed and ready for <see cref="LevelNavigation"/> derivation.
+    /// </summary>
+    internal bool Settle(double budgetSeconds)
+    {
+        if (settled) return true;
+        using Timing timed = admitPart.Time();
+        long started = Stopwatch.GetTimestamp();
+
+        do
+        {
+            if (plainQueue.Count > 0) AdmitPlainBatch(ChunksPerBatch, deferred: false);
+            else if (statedQueue.Count > 0) AdmitStatedBatch(ChunksPerBatch, deferred: false);
+            else
+            {
+                settled = true;
+                break;
+            }
+        }
+        while (Stopwatch.GetElapsedTime(started).TotalSeconds < budgetSeconds);
+
+        if (plainQueue.Count == 0 && statedQueue.Count == 0) settled = true;
+
+        double elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
+        admitSeconds += elapsed;
+        longestUpdate = Math.Max(longestUpdate, elapsed);
+        admitUpdates++;
+        return settled;
+    }
+
+    /// <summary>Projects the voxel scene (with directional mural face overrides) and creates sconce lights/embers once shown.</summary>
+    internal void Show()
+    {
+        presentation ??= faceBindings.Length > 0
+            ? engine.VoxelScenePresentation.ProjectSceneDirectional(new ProjectVoxelSceneDirectionalRequest(session, baseBindings, faceBindings))
+            : engine.VoxelScenePresentation.ProjectScene(new ProjectVoxelSceneRequest(session, baseBindings));
+
+        if (lights.Count == 0 && sconces.Count > 0)
+        {
+            foreach (KitLight spec in sconces)
+            {
+                ulong id = nextLightId++;
+                lights.Add((id, engine.Graphics.CreateLight(new LightRequest(id, false, 0, spec.Descriptor)), spec));
+            }
+        }
+        if (emitters.Count == 0 && embers.Count > 0)
+        {
+            foreach (PresentationParticleDescriptor ember in embers)
+            {
+                try
+                {
+                    emitters.Add(engine.Presentation.CreateEmitter(ember with { LogicalId = nextEmitterId++ }));
+                }
+                catch (EngineCallException)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>Subtle torchlight flicker matching <see cref="LevelKit.Animate"/>.</summary>
+    internal void Animate(double seconds)
+    {
+        if (lights.Count == 0 || seconds == lastAnimatedSeconds) return;
+        lastAnimatedSeconds = seconds;
+        float t = (float)seconds;
+        foreach ((ulong id, Light light, KitLight spec) in lights)
+        {
+            if (spec.Flicker <= 0) continue;
+            float wave = .62f * MathF.Sin(t * 7.3f + spec.Phase) + .38f * MathF.Sin(t * 13.7f + spec.Phase * 2.1f);
+            float intensity = MathF.Max(.1f, spec.Descriptor.Intensity * (1 + wave * spec.Flicker));
+            engine.Graphics.UpdateLight(new LightUpdateRequest(light, new LightRequest(id, false, 0, spec.Descriptor with { Intensity = intensity })));
+        }
+    }
+
+    public void Dispose()
+    {
+        presentation?.Dispose();
+        presentation = null;
+        foreach (PresentationEmitter emitter in emitters) emitter.Dispose();
+        emitters.Clear();
+        foreach ((ulong _, Light light, KitLight _) in lights) light.Dispose();
+        lights.Clear();
+        sconceAppearance?.Dispose();
+        sconceMesh?.Dispose();
+        foreach (Material material in ownedMaterials) material.Dispose();
+        ownedMaterials.Clear();
+        foreach (RenderResource resource in ownedResources) resource.Dispose();
+        ownedResources.Clear();
+    }
+
+    private (VoxelSceneMaterialBinding[] Base, VoxelSceneFaceMaterialBinding[] Faces) CreatePalette(RenderResourceReference shader, IReadOnlyList<MuralPanel> murals)
+    {
+        VoxelSurfaces s = recipe.Surfaces;
+        (uint Slot, VoxelSurfaceDefinition Def, float Seed)[] entries =
+        [
+            (VoxelGeometry.WallSlot, s.Wall, 11f),
+            (VoxelGeometry.PlinthSlot, s.Plinth, 29f),
+            (VoxelGeometry.FloorSlot, s.Floor, 47f),
+            (VoxelGeometry.CeilingSlot, s.Ceiling, 67f),
+            (VoxelGeometry.TrimSlot, s.Trim, 89f),
+            (VoxelGeometry.RunnerSlot, s.Runner, 107f),
+            (VoxelGeometry.RecessSlot, s.Recess, 131f),
+        ];
+
+        VoxelSceneMaterialBinding[] bindings = new VoxelSceneMaterialBinding[entries.Length];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            (uint slot, VoxelSurfaceDefinition def, float seed) = entries[i];
+            Material mat = CreateVoxelMaterial(shader, def, seed, TextureWrap.Repeat, ScaleForMetres(def.Metres), Vector2.Zero);
+            if (def.Relief is { } relief)
+                engine.Graphics.SetCubeRelief(new CubeReliefRequest(mat, relief.Ascii, relief.Border, relief.Wear));
+            bindings[i] = new VoxelSceneMaterialBinding(slot, mat);
+        }
+
+        List<VoxelSceneFaceMaterialBinding> faces = [];
+        if (s.Mural is { } muralDef && murals.Count > 0)
+        {
+            // Reuse one clamped albedo + normal texture pair across every mural panel; each panel gets its own UV scale/offset.
+            RenderResourceReference muralAlbedo = OpenTexture(muralDef.Albedo, TextureColorSpace.Srgb, TextureWrap.Clamp);
+            RenderResourceReference muralNormal = muralDef.Normal is { } n ? OpenTexture(n, TextureColorSpace.Linear, TextureWrap.Clamp) : default;
+            MaterialShader muralShader = BuildShader(shader, muralDef, 173f);
+            foreach (MuralPanel panel in murals)
+            {
+                Vector2 scale = new(1f / panel.Width, 1f / panel.Height);
+                float offsetX = panel.Face is SpatialFace.PosZ or SpatialFace.NegX
+                    ? -panel.Left / (float)panel.Width
+                    : panel.Left / (float)panel.Width;
+                Vector2 offset = new(offsetX, (panel.Low + panel.Height) / (float)panel.Height);
+                MaterialRequest req = new(muralDef.TintColor, muralAlbedo, recipe.Roughness, new Color(1, 1, 1, 1),
+                    Vector3.Zero, 0, false, MaterialAlphaMode.Opaque, .5f, 0, muralNormal, recipe.NormalScale, 0, muralShader);
+                Material muralMat = engine.Graphics.CreateMaterial(req with { TextureScale = scale, TextureOffset = offset });
+                ownedMaterials.Add(muralMat);
+                faces.Add(new VoxelSceneFaceMaterialBinding(panel.Variant, VoxelGeometry.RecessSlot, panel.Face, muralMat));
+            }
+        }
+
+        return (bindings, [.. faces]);
+    }
+
+    private Vector2 ScaleForMetres(float metres)
+    {
+        float cubesPerRepeat = metres / (float)recipe.VoxelMetres;
+        return new Vector2(1f / cubesPerRepeat, 1f / cubesPerRepeat);
+    }
+
+    private Material CreateVoxelMaterial(RenderResourceReference shader, VoxelSurfaceDefinition def, float seed,
+        TextureWrap wrap, Vector2 scale, Vector2 offset)
+    {
+        RenderResourceReference albedo = OpenTexture(def.Albedo, TextureColorSpace.Srgb, wrap);
+        RenderResourceReference normal = def.Normal is { } n ? OpenTexture(n, TextureColorSpace.Linear, wrap) : default;
+        MaterialShader matShader = BuildShader(shader, def, seed);
+        MaterialRequest req = new(def.TintColor, albedo, recipe.Roughness, new Color(1, 1, 1, 1),
+            Vector3.Zero, 0, false, MaterialAlphaMode.Opaque, .5f, 0, normal, recipe.NormalScale, 0, matShader);
+        Material mat = engine.Graphics.CreateMaterial(req with { TextureScale = scale, TextureOffset = offset });
+        ownedMaterials.Add(mat);
+        return mat;
+    }
+
+    private MaterialShader BuildShader(RenderResourceReference shader, VoxelSurfaceDefinition def, float seed)
+    {
+        Vector4 p0 = new(def.CubeTone, def.PatchTone, def.CavityGrime, seed);
+        Vector4 p1 = recipe.Shading is { } cel ? new(cel.Strength, cel.ShadowCutoff, cel.HighlightCutoff, cel.Softness) : Vector4.Zero;
+        Vector4 p2 = recipe.Shading is { } lv ? new(lv.ShadowFloor, lv.MidLevel, lv.HighlightBoost, lv.CoolShadowTint) : Vector4.Zero;
+        Vector4 p3 = new(def.PatchWidthCubes, def.PatchHeightCubes, def.OddChance, def.OddShade);
+        return new MaterialShader(shader, p0, p1, p2, p3);
+    }
+
+    private RenderResourceReference OpenShader(string path)
+    {
+        RenderResource res = engine.Graphics.OpenResource(new RenderResourceRequest(path)).Handle;
+        ownedResources.Add(res);
+        return new RenderResourceReference(res);
+    }
+
+    private RenderResourceReference OpenTexture(string path, TextureColorSpace space, TextureWrap wrap)
+    {
+        try
+        {
+            RenderResource res = engine.Graphics.OpenResource(new RenderResourceRequest(path, TextureFilter.Linear, wrap, space)).Handle;
+            ownedResources.Add(res);
+            return new RenderResourceReference(res);
+        }
+        catch (EngineCallException error)
+        {
+            problems.Add($"{path}: {error.Message}");
+            return default;
+        }
+    }
+
+    private void AdmitPlainBatch(int maxChunks, bool deferred)
+    {
+        int count = Math.Min(maxChunks, plainQueue.Count);
+        uint[] slots = new uint[count * VoxelGrid.Volume];
+        VoxelResidencyOperation[] ops = new VoxelResidencyOperation[count];
+        for (int i = 0; i < count; i++)
+        {
+            VoxelChunkData chunk = plainQueue.Dequeue();
+            int offset = i * VoxelGrid.Volume;
+            ushort[] src = chunk.Slots;
+            for (int v = 0; v < VoxelGrid.Volume; v++) slots[offset + v] = src[v];
+            ops[i] = new VoxelResidencyOperation(VoxelResidencyOperationKind.Admit, chunk.Chunk, (uint)offset, VoxelGrid.Volume);
+        }
+        engine.Voxel.ApplyResidency(new VoxelResidencyTransaction(default, session, ops, slots, default, deferred));
+    }
+
+    private void AdmitStatedBatch(int maxChunks, bool deferred)
+    {
+        int count = Math.Min(maxChunks, statedQueue.Count);
+        uint[] slots = new uint[count * VoxelGrid.Volume];
+        uint[] states = new uint[count * VoxelGrid.Volume];
+        VoxelResidencyOperation[] ops = new VoxelResidencyOperation[count];
+        for (int i = 0; i < count; i++)
+        {
+            VoxelChunkData chunk = statedQueue.Dequeue();
+            int offset = i * VoxelGrid.Volume;
+            ushort[] src = chunk.Slots;
+            uint[] srcStates = chunk.States!;
+            for (int v = 0; v < VoxelGrid.Volume; v++)
+            {
+                slots[offset + v] = src[v];
+                states[offset + v] = srcStates[v];
+            }
+            ops[i] = new VoxelResidencyOperation(VoxelResidencyOperationKind.Admit, chunk.Chunk, (uint)offset, VoxelGrid.Volume);
+        }
+        engine.Voxel.ApplyResidency(new VoxelResidencyTransaction(states, session, ops, slots, default, deferred));
+    }
+}

@@ -2,6 +2,7 @@ using System.Numerics;
 using Rusty.Engine;
 using RustyRiders.Game.Art;
 using RustyRiders.Game.Levels.Kit;
+using RustyRiders.Game.Levels.Voxels;
 using RustyRiders.Game.Player;
 
 namespace RustyRiders.Game.Levels;
@@ -11,7 +12,8 @@ namespace RustyRiders.Game.Levels;
 /// (converted old-game art), turned by the planned rotation, colliding as the ground plus a box over each blocked cell
 /// of the prefab's 9x9 walkability grid (the old combat grid). The shells and sweeps builds replace the tiles' shell
 /// meshes with geometry generated from those walk grids; the kit build replaces the tiles with a world's parametric kit
-/// over the <see cref="RoomPlan"/>, which every build measures and can show as an overlay.
+/// over the <see cref="RoomPlan"/>, which every build measures and can show as an overlay; the voxels build rasterizes
+/// the room plan into 6.25 cm Engine voxels with half-cube relief and selective alcove art.
 /// Engine navigation is derived from that collision, and the level's gameplay points (<see cref="LevelPoints"/>) stand
 /// on it: the entry portal the walker arrives in front of, the rifts out, caches and resident spots.
 /// It is made on the update from a <see cref="LevelBlueprint"/>; a kit level made in the background draws its sections
@@ -37,6 +39,7 @@ internal sealed partial class LevelScene : IWalkScene
     private PlanOverlay? overlay;
     private Portals? portals; // with the points, once navigation is installed
     private readonly PortalLook portalLook;
+    private Func<LevelNavigation>? startNavigation; // deferred for voxels until voxel colliders settle
     private Action? placePoints; // until navigation is installed (Settle)
     private readonly List<AppearanceFact> facts = [];
     private readonly List<string> problems = [];
@@ -50,7 +53,7 @@ internal sealed partial class LevelScene : IWalkScene
     private Func<string> built = () => "tiles";
     private bool shown;
 
-    /// <param name="deferred">Whether a kit's drawn sections are made later, by <see cref="Prepare"/>, rather than now.</param>
+    /// <param name="deferred">Whether a kit's drawn sections or voxel chunks are made later rather than now.</param>
     internal LevelScene(IEngineContext engine, LevelSettings settings, LevelData data, LayoutDefinition layout, int seed, LevelRules rules,
         LevelBlueprint blueprint, bool deferred)
     {
@@ -61,15 +64,24 @@ internal sealed partial class LevelScene : IWalkScene
         cellSize = data.Generator.CellSize;
         ShellDefinition? shell = null;
         KitRecipe? kit = blueprint.Kit;
-        if (settings.Build == LevelSettings.KitBuild)
+        VoxelKitRecipe? voxelKit = blueprint.VoxelKit;
+        bool useVoxels = settings.Build == LevelSettings.VoxelsBuild && voxelKit is not null && blueprint.Voxels is not null;
+        if (settings.Build == LevelSettings.VoxelsBuild && !useVoxels)
+        {
+            problems.Add($"no content/levels/voxels/{data.Tileset.Id}.json (or kit): stamped the tiles instead");
+        }
+        else if (settings.Build == LevelSettings.KitBuild)
         {
             if (kit is null) problems.Add($"no content/levels/kits/{data.Tileset.Id}.json: stamped the tiles instead");
         }
-        else if (settings.Build != LevelSettings.TilesBuild && (shell = ShellDefinition.Load(engine, data.Tileset.Id)) is null)
+        else if (settings.Build != LevelSettings.TilesBuild && settings.Build != LevelSettings.VoxelsBuild
+            && (shell = ShellDefinition.Load(engine, data.Tileset.Id)) is null)
         {
             problems.Add($"no content/levels/shells/{data.Tileset.Id}.json: stamped the tiles instead");
         }
-        Session = engine.Spatial.CreateSession(new SpatialSessionConfig(CollisionVoxelSize, CollisionChunkSize, VoxelSurfaceMode.GreedyCubes));
+        Session = useVoxels
+            ? engine.Spatial.CreateSession(new SpatialSessionConfig(voxelKit!.VoxelMetres, voxelKit.ChunkSize, VoxelSurfaceMode.GreedyCubes))
+            : engine.Spatial.CreateSession(new SpatialSessionConfig(CollisionVoxelSize, CollisionChunkSize, VoxelSurfaceMode.GreedyCubes));
         LevelPlan plan = blueprint.Plan;
         problems.AddRange(plan.Notes);
         Random variants = new(seed);
@@ -78,7 +90,8 @@ internal sealed partial class LevelScene : IWalkScene
         Dictionary<string, ulong> collisionAssets = [];
         List<(PlannedTile Tile, string[] Walkable)> walkGrids = [];
         ulong nextPlacement = FirstPlacementObjectId, nextTile = FirstTileObjectId;
-        Func<PlacementRow, bool>? keep = kit is not null ? row => kit.KeepsProp(row.Model)
+        Func<PlacementRow, bool>? keep = useVoxels ? _ => false
+            : kit is not null ? row => kit.KeepsProp(row.Model)
             : shell is not null ? row => shell.KeepsProp(row.Model) : null;
         foreach (PlannedTile tile in plan.Tiles)
         {
@@ -90,6 +103,7 @@ internal sealed partial class LevelScene : IWalkScene
             }
             string prefab = prefabs[variants.Next(prefabs.Length)];
             tiles[(tile.X, tile.Z)] = (tile, prefab);
+            if (useVoxels) continue;
             Transform cell = CellTransform(tile);
             foreach ((ArtMesh mesh, Transform pose) in art.Pieces(prefab, keep))
             {
@@ -109,7 +123,11 @@ internal sealed partial class LevelScene : IWalkScene
         float spawnLift = SpawnLift;
         (Vector3 floorMin, Vector3 floorMax) = Extent(plan);
         Plan = blueprint.Rooms;
-        if (kit is not null && blueprint.Geometry is { } geometry && BuildKit(kit, geometry, blueprint.Dressing, data.Tileset, collision, ref nextPlacement, deferred) is { } kitSummary)
+        if (useVoxels && BuildVoxels(voxelKit!, blueprint.Voxels!, kit, deferred) is { } voxelSummary)
+        {
+            built = voxelSummary;
+        }
+        else if (kit is not null && blueprint.Geometry is { } geometry && BuildKit(kit, geometry, blueprint.Dressing, data.Tileset, collision, ref nextPlacement, deferred) is { } kitSummary)
         {
             built = kitSummary;
         }
@@ -122,10 +140,14 @@ internal sealed partial class LevelScene : IWalkScene
         {
             collision.AddGround(GroundObjectId, floorMin, floorMax);
         }
-        engine.Spatial.ReplaceCollision(collision.Request(Session));
-        Navigation = new LevelNavigation(engine, Session, rules.Navigation, floorMin, floorMax, deferred);
+        if (generated is not LevelVoxels)
+            engine.Spatial.ReplaceCollision(collision.Request(Session));
+        if (generated is LevelVoxels && deferred)
+            startNavigation = () => new LevelNavigation(engine, Session, rules.Navigation, floorMin, floorMax, deferred: true);
+        else
+            Navigation = new LevelNavigation(engine, Session, rules.Navigation, floorMin, floorMax, deferred);
         portalLook = rules.Points.Portal;
-        effectiveAtmosphere = kit?.Atmosphere ?? rules.Atmosphere;
+        effectiveAtmosphere = voxelKit?.Atmosphere ?? kit?.Atmosphere ?? rules.Atmosphere;
         placePoints = () =>
         {
             Points = LevelPoints.Place(plan, rules.Points, rules.Worlds, data.Tileset.Id, seed, cell => CellCenter(cell.X, cell.Z), Navigation);
@@ -135,17 +157,18 @@ internal sealed partial class LevelScene : IWalkScene
             [
                 .. effectiveAtmosphere.ToLightDescriptors(),
                 .. (generated as LevelKit)?.LightDescriptors ?? [],
+                .. (generated as LevelVoxels)?.LightDescriptors ?? [],
                 .. portals.LightDescriptors,
             ];
             Playable = Points.Rifts.Count >= rules.Points.MinimumRifts;
             SpawnFeet = Points.Arrival + Vector3.UnitY * spawnLift;
             found = $"\n{Points.Rifts.Count} rifts · {Points.Caches.Count} caches · {Points.Residents.Count} resident spots · {Navigation.Summary}";
         };
-        if (!deferred) Settle();
+        if (!deferred) Settle(double.MaxValue);
         ShowPlan = rules.Plan.Overlay.Show;
         TravelLayouts = data.Layouts.Where(l => !l.Special).Select(l => l.Id).ToArray();
         background = new Color(settings.BackgroundColor[0], settings.BackgroundColor[1], settings.BackgroundColor[2], 1);
-        Atmosphere = kit?.Atmosphere;
+        Atmosphere = voxelKit?.Atmosphere ?? kit?.Atmosphere;
 
         SpawnYawDegrees = GltfYawDegrees(plan.SpawnFacing);
         level = $"Level: {data.Tileset.Id} · {layout.Id} · seed {seed} · {plan.Tiles.Count} tiles · {art.MeshCount} meshes · ";
@@ -155,17 +178,17 @@ internal sealed partial class LevelScene : IWalkScene
     public Vector3 SpawnFeet { get; private set; }
     public float SpawnYawDegrees { get; }
     public string Status => level + built() + found;
-    public IReadOnlyList<string> Problems => [.. art.Problems, .. materials.Problems, .. portals?.Problems ?? [], .. problems];
-    internal LevelNavigation Navigation { get; }
-    /// <summary>The kit's authored world atmosphere, or null to take the product's default atmosphere.</summary>
+    public IReadOnlyList<string> Problems => [.. art.Problems, .. materials.Problems, .. (generated as LevelVoxels)?.Problems ?? [], .. portals?.Problems ?? [], .. problems];
+    internal LevelNavigation Navigation { get; private set; } = null!;
+    /// <summary>The build's authored world atmosphere, or null to take the product's default atmosphere.</summary>
     internal AtmosphereDefinition? Atmosphere { get; }
-    /// <summary>The scene's active lights (atmosphere fill/key, kit sconces and portals) for <see cref="RustyWorlds.Noticing.Noticing"/> light probes.</summary>
+    /// <summary>The scene's active lights (atmosphere fill/key, sconces and portals) for <see cref="RustyWorlds.Noticing.Noticing"/> light probes.</summary>
     internal LightDescriptor[] NoticingLights => noticingLights;
     /// <summary>Whether the arrival can walk to at least the minimum number of rifts; a level that cannot is rejected.</summary>
     internal bool Playable { get; private set; }
     /// <summary>The gameplay points, placed on the navigation once it is installed (<see cref="Settle"/>).</summary>
     internal LevelPoints Points { get; private set; } = null!;
-    /// <summary>The level as rooms, corridors and doorways in metres, which the kit build stands on.</summary>
+    /// <summary>The level as rooms, corridors and doorways in metres, which the kit and voxel builds stand on.</summary>
     internal RoomPlan Plan { get; }
 
     /// <summary>Whether the room plan's overlay is drawn (developer view; starts as content/levels/plan.json says).</summary>
@@ -191,6 +214,7 @@ internal sealed partial class LevelScene : IWalkScene
         if (shown)
         {
             (generated as LevelKit)?.Animate(engine, seconds);
+            (generated as LevelVoxels)?.Animate(seconds);
             portals?.Animate(engine, seconds);
         }
     }
@@ -212,12 +236,18 @@ internal sealed partial class LevelScene : IWalkScene
         : [.. facts, .. SectionFacts, .. portals?.Facts ?? []];
 
     /// <summary>
-    /// Places the level's points once its navigation is installed (a level built in the background derives it on the
-    /// Engine's workers); true once they are, and with them <see cref="Playable"/> and the spawn.
+    /// Settles deferred voxel admission (when building voxels), derives navigation once collision is ready, and places
+    /// the level's points once navigation is installed; true once <see cref="Playable"/> and the spawn are ready.
     /// </summary>
-    internal bool Settle()
+    internal bool Settle(double budgetSeconds = double.MaxValue)
     {
         if (placePoints is null) return true;
+        if (generated is LevelVoxels voxels && !voxels.Settle(budgetSeconds)) return false;
+        if (startNavigation is not null)
+        {
+            Navigation = startNavigation();
+            startNavigation = null;
+        }
         if (!Navigation.Installed()) return false;
         placePoints();
         placePoints = null;
@@ -231,14 +261,15 @@ internal sealed partial class LevelScene : IWalkScene
     internal bool Prepare(double budgetSeconds) => generated is not LevelKit kit || kit.Prepare(engine, budgetSeconds);
 
     /// <summary>
-    /// The level becomes the one shown: its background colour is set and a kit's lights created (its facts are published by
-    /// the product).
+    /// The level becomes the one shown: its background colour is set, voxel presentation and lights created (its facts
+    /// are published by the product).
     /// </summary>
     internal void Show()
     {
         shown = true;
         engine.CameraView.SetBackgroundColor(new SetBackgroundColorRequest(background));
         (generated as LevelKit)?.Light(engine);
+        (generated as LevelVoxels)?.Show();
         portals?.Light(engine);
     }
 

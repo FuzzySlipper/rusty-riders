@@ -37,9 +37,17 @@ internal sealed record LevelSettings(string ArtRoot, string Tileset, string Layo
     internal const string ShellsBuild = "shells";
     internal const string SweepsBuild = "sweeps";
     internal const string KitBuild = "kit";
+    internal const string VoxelsBuild = "voxels";
 
     /// <summary>The build after this one, as B cycles them.</summary>
-    internal string NextBuild => Build switch { TilesBuild => ShellsBuild, ShellsBuild => SweepsBuild, SweepsBuild => KitBuild, _ => TilesBuild };
+    internal string NextBuild => Build switch
+    {
+        TilesBuild => ShellsBuild,
+        ShellsBuild => SweepsBuild,
+        SweepsBuild => KitBuild,
+        KitBuild => VoxelsBuild,
+        _ => TilesBuild,
+    };
 
     internal const string Path = "level.json";
 
